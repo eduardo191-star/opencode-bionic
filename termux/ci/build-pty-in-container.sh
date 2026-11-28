@@ -66,8 +66,10 @@ apt install -y git python curl dpkg rust clang aosp-libs build-essential \
 # ("Your Zig version ... does not meet the required build version"). Termux's
 # zig package is 0.17.1, so install the official 0.16.0 tarball and put it first
 # on PATH instead of using apt's zig.
+# Install under $PREFIX/opt: the container user owns $PREFIX, while /opt is
+# root-owned and mkdir there fails with "Permission denied".
 ZIG_VERSION=0.16.0
-ZIG_ROOT=/opt/zig-$ZIG_VERSION
+ZIG_ROOT="$PREFIX/opt/zig-$ZIG_VERSION"
 if [ ! -x "$ZIG_ROOT/zig" ]; then
   echo "→ installing zig $ZIG_VERSION (official tarball)"
   mkdir -p "$ZIG_ROOT"
