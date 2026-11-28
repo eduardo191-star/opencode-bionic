@@ -59,11 +59,35 @@ apt update -y
 # cover cargo build scripts and any node-shebang steps. glibc (from
 # glibc-repo) is installed alongside so tooling that assumes a GNU userland
 # can run without a proot layer.
-apt install -y git python curl dpkg rust zig clang aosp-libs build-essential \
+apt install -y git python curl dpkg rust clang aosp-libs build-essential \
   cmake make nodejs npm glibc
+
+# Ghostty requires zig 0.16.0 exactly and refuses to configure on anything else
+# ("Your Zig version ... does not meet the required build version"). Termux's
+# zig package is 0.17.1, so install the official 0.16.0 tarball and put it first
+# on PATH instead of using apt's zig.
+ZIG_VERSION=0.16.0
+ZIG_ROOT=/opt/zig-$ZIG_VERSION
+if [ ! -x "$ZIG_ROOT/zig" ]; then
+  echo "→ installing zig $ZIG_VERSION (official tarball)"
+  mkdir -p "$ZIG_ROOT"
+  curl -fsSL -o /tmp/zig.tar.xz \
+    "https://ziglang.org/download/$ZIG_VERSION/zig-aarch64-linux-$ZIG_VERSION.tar.xz"
+  tar -xJf /tmp/zig.tar.xz -C "$ZIG_ROOT" --strip-components=1
+  rm -f /tmp/zig.tar.xz
+fi
+export PATH="$ZIG_ROOT:$PATH"
+hash -r
 
 rustc -vV | sed -n 's/^host: /  rust host: /p'
 zig version | sed 's/^/  zig: /'
+case "$(zig version)" in
+  "$ZIG_VERSION") ;;
+  *)
+    echo "error: zig $(zig version) is not $ZIG_VERSION; ghostty will not configure" >&2
+    exit 1
+    ;;
+esac
 
 rm -rf "$WORK"
 mkdir -p "$WORK"
