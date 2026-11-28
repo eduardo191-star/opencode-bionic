@@ -7,7 +7,23 @@ daemon without a glibc or musl wheel.
 
 --- a/build.rs
 +++ b/build.rs
-@@ -110,6 +110,19 @@
+@@ -104,12 +104,35 @@
+     }
+     build.arg("--prefix").arg(&install);
+     build.arg("--cache-dir").arg(out.join("zig-cache"));
++    // Optional explicit libc installation. Zig ships none for Bionic, so a
++    // native Android build cannot auto-detect one (LibCRuntimeNotFound); the
++    // CI script generates a libc paths file from ndk-sysroot + aosp-libs and
++    // hands it over here.
++    println!("cargo:rerun-if-env-changed=OPENCODE_ZIG_LIBC");
++    if let Ok(libc_file) = env::var("OPENCODE_ZIG_LIBC") {
++        if !libc_file.is_empty() {
++            build.arg("--libc").arg(&libc_file);
++        }
++    }
+     if env::var("HOST").as_deref() != Ok(target.as_str()) {
+         let zig_target = match target.as_str() {
+             "x86_64-unknown-linux-gnu" => "x86_64-linux-gnu",
              "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
              "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
              "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
