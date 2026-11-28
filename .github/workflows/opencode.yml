@@ -136,10 +136,16 @@ jobs:
 
           if [ "$CHANNEL" != "auto" ]; then
             # Forced single line.
-            if [ "$CHANNEL" = "stable" ] && [ -z "$REF_IN" ] && [ -z "$VERSION_IN" ]; then
-              echo "channel=stable without ref/version: use auto for the stable bump" >&2; exit 1
-            fi
             SHA=""; VER="$VERSION_IN"; PRE="$PRE_IN"
+            # stable without an explicit ref/version used to abort: rebuilding the
+            # current pin is a legitimate hotfix/retry, so default to the newest
+            # stable tag upstream instead of failing the whole run.
+            if [ "$CHANNEL" = "stable" ] && [ -z "$REF_IN" ] && [ -z "$VERSION_IN" ]; then
+              REF_IN="$(gh release list --repo "$UPSTREAM" --exclude-drafts -L 20 \
+                --json tagName --jq '[.[]|select(.tagName|test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | .[0].tagName // empty')"
+              [ -n "$REF_IN" ] || { echo "error: no stable release tag upstream" >&2; exit 1; }
+              echo "channel=stable with no ref/version: defaulting to $REF_IN"
+            fi
             if [ "$CHANNEL" = "v1" ]; then
               # Legacy 1.x line: rolling tag, built with the 1.x kit (main).
               # Default ref is the newest v1.x tag unless one is given.
