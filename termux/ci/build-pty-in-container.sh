@@ -41,16 +41,26 @@ echo "==========="
 echo "deb https://packages.termux.dev/apt/termux-main stable main" \
   > "$PREFIX/etc/apt/sources.list"
 apt update -y
+
+# Step 1: extra repositories first, separately, so the toolchain below can
+# resolve packages that live outside termux-main (glibc comes from
+# glibc-repo; TUR hosts additional builds).
+apt install -y tur-repo glibc-repo
+apt update -y
+
+# Step 2: the toolchain itself.
 # clang is not optional: Zig locates the native Bionic libc by asking a C
 # compiler for crtbegin_dynamic.o. Without it the Ghostty build dies with
 # "error: failed to create compilation: failed to find libc installation:
 # LibCRuntimeNotFound", which looks like a Zig bug but is a missing package.
 # aosp-libs provides the actual Bionic shared libraries (libc.so, libm.so,
 # libdl.so, liblog.so in $PREFIX/opt/aosp/lib64) that the zig libc paths file
-# links against; build-essential brings make and friends used by cargo build
-# scripts. ndk-multilib is not needed: the crt objects come from ndk-sysroot,
-# a clang dependency that is installed with it.
-apt install -y git python curl dpkg rust zig clang aosp-libs build-essential
+# links against. build-essential brings make; cmake, nodejs/npm, git and curl
+# cover cargo build scripts and any node-shebang steps. glibc (from
+# glibc-repo) is installed alongside so tooling that assumes a GNU userland
+# can run without a proot layer.
+apt install -y git python curl dpkg rust zig clang aosp-libs build-essential \
+  cmake make nodejs npm glibc
 
 rustc -vV | sed -n 's/^host: /  rust host: /p'
 zig version | sed 's/^/  zig: /'
