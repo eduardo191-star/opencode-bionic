@@ -356,7 +356,10 @@ jobs:
           set -euxo pipefail
           REF="$OPENCODE_UPSTREAM_REF"
           if [ -z "$REF" ]; then REF="v$OPENCODE_VERSION"; fi
-          code="$(curl -sS -o /dev/null -w '%{http_code}' \
+          # --ipv4 and retries: IPv6 is unroutable on many Termux/runner setups
+          # and a single DNS hiccup should not be read as "no such crate".
+          code="$(curl -sS --ipv4 --retry 3 --retry-all-errors --max-time 60 \
+            -o /dev/null -w '%{http_code}' \
             "https://raw.githubusercontent.com/$UPSTREAM/$REF/packages/process-daemon/Cargo.toml")"
           if [ "$code" != "200" ]; then
             echo "→ no packages/process-daemon at $REF (HTTP $code); skipping PTY build"

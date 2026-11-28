@@ -318,7 +318,6 @@ darwin_sdk_dir=
 EOF
 echo "→ zig libc file:"
 sed 's/^/   /' "$LIBC_FILE"
-export OPENCODE_ZIG_LIBC="$LIBC_FILE"
 # ZIG_LIBC is the compiler's own lookup, used for every target compilation and
 # inherited by the nested `zig` processes ghostty spawns (which would not see a
 # flag passed on our command line). Verified locally with zig 0.16.0:
