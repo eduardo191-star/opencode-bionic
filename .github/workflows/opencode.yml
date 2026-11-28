@@ -365,6 +365,25 @@ jobs:
       - name: Confirm versions match
         run: bun termux/ci/versions.ts check
 
+      - name: Build PTY daemon (Bionic, native)
+        # The official @opencode/pty wheels cannot serve Termux: the gnu wheel
+        # links glibc and the musl wheel hardcodes its socket under /tmp, which
+        # the Android sandbox cannot write. Compile it in termux-docker with
+        # termux/pty-patches applied (socket root, shell, child env, /proc).
+        # This runs before the opencode build so build-in-container.sh can embed
+        # this exact binary instead of resolving an older npm release.
+        env:
+          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+          OPENCODE_UPSTREAM_REF: ${{ steps.version.outputs.ref }}
+        run: |
+          set -euxo pipefail
+          OUT_HOST="$(bash termux/ci/build-pty-on-runner.sh | tail -n1)"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$OUT_HOST/opencode-pty" "$GITHUB_WORKSPACE/dist/opencode-pty"
+          cp "$OUT_HOST/opencode-pty.sha256" "$GITHUB_WORKSPACE/dist/opencode-pty.sha256"
+          cp "$OUT_HOST/pty-version.txt" "$GITHUB_WORKSPACE/dist/pty-version.txt"
+          ls -la "$GITHUB_WORKSPACE/dist/opencode-pty"
+
       - name: Build inside termux-docker
         env:
           OPENCODE_VERSION: ${{ steps.version.outputs.release }}
@@ -373,6 +392,10 @@ jobs:
           # stable and v1 ship the embedded web UI; dev stays lean (it
           # rebuilds hourly, so +25 MB per rolling download is not worth it).
           OPENCODE_WEB_UI: ${{ (steps.version.outputs.channel == 'stable' || steps.version.outputs.channel == 'v1') && '1' || '0' }}
+          # The daemon built by the previous step; build-in-container.sh embeds
+          # this exact file under the gnu wheel name the resolver derives.
+          # /workspace is how that same directory appears inside the container.
+          OPENCODE_PTY_BIN: /workspace/dist/opencode-pty
         run: bash termux/ci/build-on-runner.sh
 
       - name: Build ICU 78 runtime (Bionic)
@@ -400,23 +423,6 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/dist"
           cp -a "$ICU_OUT_HOST/libicu78-libs" "$GITHUB_WORKSPACE/dist/libicu78-libs"
           test -d "$GITHUB_WORKSPACE/dist/libicu78-libs"
-
-      - name: Build PTY daemon (Bionic, native)
-        # The official @opencode/pty wheels cannot serve Termux: the gnu wheel
-        # links glibc and the musl wheel hardcodes its socket under /tmp, which
-        # the Android sandbox cannot write. Compile it in termux-docker with
-        # termux/pty-patches applied (socket root, shell, child env, /proc).
-        env:
-          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
-          OPENCODE_UPSTREAM_REF: ${{ steps.version.outputs.ref }}
-        run: |
-          set -euxo pipefail
-          OUT_HOST="$(bash termux/ci/build-pty-on-runner.sh | tail -n1)"
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp "$OUT_HOST/opencode-pty" "$GITHUB_WORKSPACE/dist/opencode-pty"
-          cp "$OUT_HOST/opencode-pty.sha256" "$GITHUB_WORKSPACE/dist/opencode-pty.sha256"
-          cp "$OUT_HOST/pty-version.txt" "$GITHUB_WORKSPACE/dist/pty-version.txt"
-          ls -la "$GITHUB_WORKSPACE/dist/opencode-pty"
 
       - name: Package .deb
         env:

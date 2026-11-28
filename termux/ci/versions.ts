@@ -32,6 +32,8 @@ type Versions = {
   }
   bunTermux: { version: string; installUrl: string }
   bunPty: { version: string; assetUrl: string }
+  ptyService?: { version: string; package?: string; assetUrl?: string }
+  icu78?: { version: string; sha512?: string }
 }
 
 const versions: Versions = JSON.parse(readFileSync(VERSIONS_FILE, "utf8"))
@@ -156,6 +158,48 @@ function checkAndroidNative(target: string): Check | null {
   }
 }
 
+// Pin the Android PTY daemon to our patched fork.
+//
+// Upstream resolves the daemon as `@opencode/pty-linux-arm64-gnu`. The
+// official wheel cannot run on Termux (glibc linker, or a musl build whose
+// socket is hardcoded under the read-only /tmp), so we publish a Bionic build
+// of the patched crate as `@eduardo191labs/opencode-pty` and alias the exact
+// name the resolver derives, like the @opentui/core-android-arm64 alias above.
+function checkPtyFork(target: string): Check | null {
+  const file = path.join(target, "package.json")
+  if (!existsSync(file)) return null
+  const spec = versions.ptyService
+  if (!spec) return null
+  const pkgName = spec.package ?? "@eduardo191labs/opencode-pty"
+  const key = "@opencode/pty-linux-arm64-gnu"
+  const want = `npm:${pkgName}@${spec.version}`
+  const snap = readJson(file)
+  const curOverride = snap.overrides?.[key]
+  const curOptional = snap.optionalDependencies?.[key]
+  // A literal fork key left over from a hand edit would install a second copy
+  // under a different name; report it as drift instead of ignoring it.
+  const stale =
+    snap.overrides?.[pkgName] !== undefined || snap.optionalDependencies?.[pkgName] !== undefined
+  const drifted = curOverride !== want || curOptional !== want || stale
+  return {
+    name: "root android pty fork pin",
+    ok: !drifted,
+    msg: drifted
+      ? `override=${curOverride} optional=${curOptional}${stale ? ` (stale ${pkgName} key)` : ""} → ${want}`
+      : `${pkgName}@${spec.version} (aliased)`,
+    fix: () => {
+      const p = readJson(file)
+      p.overrides ??= {}
+      p.optionalDependencies ??= {}
+      delete p.overrides[pkgName]
+      delete p.optionalDependencies[pkgName]
+      p.overrides[key] = want
+      p.optionalDependencies[key] = want
+      writeJson(file, p)
+    },
+  }
+}
+
 // bunfig.toml: the 3-day bun minimumReleaseAge gate would block the fresh
 // @androidtui/* releases. Upstream already lists its own @opentui/@ff-labs
 // prebuilts in minimumReleaseAgeExcludes; we append the @androidtui aliases
@@ -164,7 +208,10 @@ function checkAndroidNative(target: string): Check | null {
 function checkBunfigReleaseAge(target: string): Check | null {
   const file = path.join(target, "bunfig.toml")
   if (!existsSync(file)) return null
+  // The fork publishes fresh versions on every release; the 3-day bun gate
+  // would refuse to install them right when the build needs them.
   const want = ["@androidtui/core", "@androidtui/core-android-arm64", "@androidtui/react", "@androidtui/solid", "@androidtui/keymap"]
+  if (versions.ptyService?.package) want.push(versions.ptyService.package)
   // The same gate also blocks fresh prereleases upstream pins in its catalog
   // (typescript 7.1.0-beta, @lydell/node-pty betas, drizzle rcs, ...). Derive
   // extra excludes from the tree itself so upstream's prerelease churn can
@@ -323,6 +370,9 @@ function applyReadme(): boolean {
     `| \`bun-termux\` runtime | \`${versions.bunTermux.version}\` ([bd-loser/bun-termux](https://github.com/bd-loser/bun-termux)) |\n` +
     (versions.bunPty
       ? `| \`bun-pty\` (Bionic pty \`.so\`, embedded) | \`${versions.bunPty.version}\` ([release asset](https://github.com/bd-loser/bun-termux/releases/tag/bun-pty-v${versions.bunPty.version})) |\n`
+      : "") +
+    (versions.icu78
+      ? `| ICU 78 runtime (Bionic, embedded in the \`.deb\`) | \`${versions.icu78.version}\` (\`libicu78\`, built by [\`.github/workflows/icu78.yml\`](./.github/workflows/icu78.yml)) |\n`
       : "")
   let out = orig.replace(
     /<!-- versions:badges -->[\s\S]*?<!-- \/versions:badges -->/,
@@ -373,6 +423,7 @@ async function main() {
     checkPluginVersion(target),
     checkCatalogOpentui(target),
     checkAndroidNative(target),
+    checkPtyFork(target),
     checkBunfigReleaseAge(target),
     checkRootConfigCleanup(target),
   ].filter((c): c is Check => c !== null)

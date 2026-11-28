@@ -17,8 +17,9 @@
     "assetUrl": "https://github.com/bd-loser/bun-termux/releases/download/bun-pty-v0.4.11/librust_pty_arm64_bionic.so"
   },
   "ptyService": {
-    "version": "0.2.0",
-    "assetUrl": "https://github.com/bd-loser/bun-termux/releases/download/opencode-pty-v0.2.0/opencode-pty-android-aarch64"
+    "version": "0.6.0",
+    "package": "@eduardo191labs/opencode-pty",
+    "assetUrl": "https://github.com/eduardo191-star/opencode-bionic/releases/latest/download/opencode-pty"
   },
   "icu78": {
     "version": "78.1",
