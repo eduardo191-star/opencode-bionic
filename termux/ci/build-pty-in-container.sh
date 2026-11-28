@@ -159,6 +159,42 @@ printf '#!%s/bin/sh\ncase "$1" in\n  ro.build.version.sdk) echo 24 ;;\n  *) echo
 chmod 0755 "$GETPROP_DIR/getprop"
 echo "→ getprop shim at $GETPROP_DIR/getprop (ro.build.version.sdk=$( "$GETPROP_DIR/getprop" ro.build.version.sdk ))"
 
+# Zig ships no Bionic libc, and its native detection cannot assemble one from
+# the Termux layout (headers in $PREFIX/include, crt objects in $PREFIX/lib,
+# the actual libc.so/libm.so in $PREFIX/opt/aosp/lib64). Without help it dies
+# with "failed to find libc installation: LibCRuntimeNotFound". Build a libc
+# paths file from those pieces — the layout was verified end to end with a
+# hello-world linked against it — and hand it to build.rs via OPENCODE_ZIG_LIBC,
+# which turns it into `zig build --libc <file>`.
+AOSP_LIB="$PREFIX/opt/aosp/lib64"
+STAGING="$PWD/zig-bionic-libc"
+rm -rf "$STAGING"
+mkdir -p "$STAGING"
+for crt in "$PREFIX"/lib/crt*.o; do
+  cp "$crt" "$STAGING/"
+done
+for lib in libc libm libdl liblog; do
+  if [ -f "$AOSP_LIB/$lib.so" ]; then
+    cp "$AOSP_LIB/$lib.so" "$STAGING/"
+  else
+    echo "error: missing $AOSP_LIB/$lib.so (aosp-libs not installed?)" >&2
+    exit 1
+  fi
+done
+LIBC_FILE="$STAGING/libc.txt"
+cat > "$LIBC_FILE" <<EOF
+include_dir=$PREFIX/include
+sys_include_dir=$PREFIX/include
+crt_dir=$STAGING
+cc_dir=$STAGING
+msvc_lib_dir=
+kernel32_lib_dir=
+darwin_sdk_dir=
+EOF
+echo "→ zig libc file:"
+sed 's/^/   /' "$LIBC_FILE"
+export OPENCODE_ZIG_LIBC="$LIBC_FILE"
+
 cargo build --release --locked
 
 BIN="$DAEMON/target/release/opencode-pty"
