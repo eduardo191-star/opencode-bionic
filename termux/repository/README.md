@@ -8,7 +8,7 @@ For a new installation:
 
 ```sh
 pkg install curl
-curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | TERMUX_PACKAGE=obscura bash
+curl -fsSL https://raw.githubusercontent.com/eduardo191-star/opencode-bionic/main/repo-setup.sh | TERMUX_PACKAGE=obscura bash
 ```
 
 ## Adding projects

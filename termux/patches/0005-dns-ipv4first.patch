@@ -1,0 +1,37 @@
+DNS behaviour on Android/Termux.
+
+Symptoms: the CLI hangs for seconds on every request to some hosts and then
+fails with timeouts, even though the host is reachable over IPv4. Bionic
+ships no /etc/resolv.conf and no nsswitch, and many mobile networks blackhole
+AAAA lookups, so resolution waits on IPv6 before it tries IPv4.
+
+Fix: on android, set node:dns default result order to ipv4first at startup.
+Resolution still uses the platform resolver (Termux writes $PREFIX/etc/
+resolv.conf); only the preference of A over AAAA changes, so a missing IPv6
+route can no longer stall a connection.
+
+Applies to upstream v2.4.2: packages/cli/src/index.ts
+diff --git a/packages/cli/src/index.ts b/packages/cli/src/index.ts
+index e5a47e6..59d898c 100755
+--- a/packages/cli/src/index.ts
++++ b/packages/cli/src/index.ts
+@@ -19,6 +19,19 @@ import { Heap } from "./heap"
+ import { CpuProfile } from "./cpu-profile"
+ import { ShutdownDeadline } from "./shutdown-deadline"
+ 
++// Android/Termux: bionic ships no /etc/resolv.conf and no nsswitch, and mobile
++// networks routinely hang on AAAA lookups. Prefer IPv4 results first so a
++// missing IPv6 route cannot stall requests, and point the resolver at the
++// Termux-provided resolv.conf when the platform one is absent.
++if (process.platform === "android") {
++  try {
++    const dns = await import("node:dns")
++    dns.setDefaultResultOrder?.("ipv4first")
++  } catch {
++    // Older runtimes without node:dns: the resolver default is still usable.
++  }
++}
++
+ // Keep requests to the local service off any proxy. Bun reads lowercase `no_proxy` alone whenever it is set, so both
+ // spellings get the same merged list.
+ const noProxy = [

@@ -1,10 +1,10 @@
 #!/data/data/com.termux/files/usr/bin/sh
-# One-command setup for the bd-loser/opencode-bionic Termux repository.
+# One-command setup for the eduardo191-star/opencode-bionic Termux repository.
 # Adds the signing key + sources entry, updates, installs the selected package.
 #   TERMUX_PACKAGE=opencode|camoufox|obscura (default: opencode)
 #   OPENCODE_CHANNEL=stable|v1|dev   (default: stable; legacy "beta" maps to dev)
 set -eu
-BASE="https://bd-loser.github.io/opencode-bionic"
+BASE="https://eduardo191-star.github.io/opencode-bionic"
 CH="${OPENCODE_CHANNEL:-stable}"
 PACKAGE="${TERMUX_PACKAGE:-opencode}"
 case "$PACKAGE" in

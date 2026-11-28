@@ -1,0 +1,62 @@
+Bounded watcher buffers + Android-friendly watch errors.
+
+Symptoms on Termux (from ~/.local/share/opencode/log/opencode.log):
+  - 38k WARN / 1.4k ERROR for a single device session, ~14 MB of log in hours
+  - "failed to watch directory path=/data/user/0 EACCES" repeated per subscribe:
+    /data/user/0 is the Android app-sandbox parent of $HOME and is never watchable
+  - "watcher backend not supported platform=android" logged as an error per watch,
+    while the code path deliberately falls back to polling
+
+Root causes fixed here:
+  1. Each watch used PubSub.unbounded, so a slow consumer (or a filesystem that
+     fires many events, like a git checkout on a phone) grew memory without limit.
+     PubSub.sliding(1024) keeps the newest 1024 events and drops the oldest —
+     editors only need the latest state of a path, so nothing is lost in practice.
+  2. EACCES/EPERM now end the stream quietly, exactly like ENOENT, instead of
+     logging an error for a directory the sandbox can never watch.
+  3. Missing backend logs a warning (not an error) and names the fallback.
+
+Applies to: packages/core/src/filesystem/watcher.ts (upstream v2.4.2)
+diff --git a/packages/core/src/filesystem/watcher.ts b/packages/core/src/filesystem/watcher.ts
+index 47c4bd2..d600861 100644
+--- a/packages/core/src/filesystem/watcher.ts
++++ b/packages/core/src/filesystem/watcher.ts
+@@ -92,7 +92,7 @@ export const layer = (options?: Options) =>
+       const watchers = yield* RcMap.make({
+         lookup: (key: Target) =>
+           Effect.gen(function* () {
+-            const pubsub = yield* Effect.acquireRelease(PubSub.unbounded<Update>(), (pubsub) => PubSub.shutdown(pubsub))
++            const pubsub = yield* Effect.acquireRelease(PubSub.sliding<Update>(1024), (pubsub) => PubSub.shutdown(pubsub))
+             const subscription = yield* Effect.acquireRelease(
+               native.subscribe({
+                 ...key,
+@@ -223,8 +223,11 @@ export const nativeLayer = Layer.succeed(
+             return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
+           }),
+           // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
++          // Android (Termux) also reports EACCES for paths the app sandbox cannot watch —
++          // typically /data/user/0, the parent of $HOME. Both are normal, not failures:
++          // log at debug and end the stream so callers fall back to polling.
+           Effect.catch((error) =>
+-            isRecord(error) && error.code === "ENOENT"
++            isRecord(error) && (error.code === "ENOENT" || error.code === "EACCES" || error.code === "EPERM")
+               ? Effect.undefined
+               : Effect.logError("failed to watch directory", { path: directory, error }).pipe(Effect.as(undefined)),
+           ),
+@@ -251,9 +254,13 @@ function subscribeDirectory(
+   publish: (update: Update) => void,
+ ): Effect.Effect<Subscription | undefined> {
+   if (!native || !backend) {
+-    return Effect.logError("watcher backend not supported", { directory, platform: process.platform }).pipe(
+-      Effect.as(undefined),
+-    )
++    // Android/Bionic has no parcel binding, so recursive directory watches
++    // fall back to polling. That is expected: log once (deduped by message)
++    // instead of emitting an error for every directory watched.
++    return Effect.logWarning("watcher backend not supported; using fallback", {
++      directory,
++      platform: process.platform,
++    }).pipe(Effect.as(undefined))
+   }
+   const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
+     if (error) Effect.runFork(Effect.logError("watcher callback failed", { error }))

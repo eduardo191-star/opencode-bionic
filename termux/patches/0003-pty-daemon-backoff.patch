@@ -1,0 +1,99 @@
+Stop the opencode-pty respawn loop on Termux.
+
+Symptoms on Termux (from ~/.local/share/opencode/log/opencode.log):
+  - 25,728 WARN "Starting opencode-pty in a fresh runtime directory"
+  - 12,935 WARN "process daemon unavailable; spawning shell command instead"
+  - ~6,541 orphaned dirs (service.lock only) under ~/.local/state/opencode/pty,
+    one per failed start, never cleaned up
+
+Root cause: every shell/terminal request that cannot reach the daemon calls
+spawnDaemon(); on failure start() retries once in a fresh UUID directory and
+then gives up — but the next request starts over from zero. On Bionic the
+spawn frequently fails (missing/blocked binary, sandbox limits), so a single
+session produced tens of thousands of fork+exec attempts, each leaving a
+directory behind. That is the CPU load and the disk/ram pressure users see.
+
+Fix: a per-transport breaker with exponential backoff. The first two failures
+still retry immediately (unchanged behaviour), then 2s/10s/30s/60s windows
+suppress new spawn attempts and log one line per window instead of one per
+request. Any successful start resets the counter.
+
+Applies to: packages/core/src/persistent-pty/daemon.ts (upstream v2.4.2)
+diff --git a/packages/core/src/persistent-pty/daemon.ts b/packages/core/src/persistent-pty/daemon.ts
+index 09649b3..02b1391 100644
+--- a/packages/core/src/persistent-pty/daemon.ts
++++ b/packages/core/src/persistent-pty/daemon.ts
+@@ -209,6 +209,12 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
+   let closed = false
+   // Set once a daemon we spawned turned out to speak another protocol.
+   let incompatible: DaemonError | undefined
++  // Termux/Android: spawning the daemon repeatedly costs a fork+exec that may
++  // never succeed, and each failed attempt leaves a runtime directory behind.
++  // After repeated failures stop retrying for a while and let callers fall
++  // back to spawning plain shell commands.
++  let failures = 0
++  let suppressedUntil = 0
+   yield* Effect.addFinalizer(() =>
+     Effect.sync(() => {
+       closed = true
+@@ -321,17 +327,50 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
+ 
+   // An unreachable daemon, or one left by another release, can still hold this directory's lock, so retry once in a
+   // fresh directory. A binary that cannot be spawned, or that speaks another protocol, fails the same way again.
++  // Retry backoff: the first two failures retry immediately (matching the old
++  // behaviour), then exponential backoff up to 60s so a broken daemon cannot
++  // spawn-loop. Any success resets the counter.
++  const BACKOFF_MS = [0, 0, 2_000, 10_000, 30_000, 60_000]
++
+   const start = () =>
+-    spawnDaemon().pipe(
+-      Effect.catch((error) =>
+-        Effect.gen(function* () {
+-          if (error.kind === "spawn" || error === incompatible) return yield* Effect.fail(error)
+-          yield* Effect.logWarning("Starting opencode-pty in a fresh runtime directory", { cause: error.message })
+-          abandon()
+-          return yield* spawnDaemon()
+-        }),
+-      ),
+-    )
++    Effect.gen(function* () {
++      if (Date.now() < suppressedUntil)
++        return yield* Effect.fail(
++          new DaemonError({ kind: "connect", message: "PTY daemon unavailable (retry suppressed)" }),
++        )
++      const attempt = spawnDaemon().pipe(
++        Effect.catch((error) =>
++          Effect.gen(function* () {
++            if (error.kind === "spawn" || error === incompatible) return yield* Effect.fail(error)
++            yield* Effect.logWarning("Starting opencode-pty in a fresh runtime directory", { cause: error.message })
++            abandon()
++            return yield* spawnDaemon()
++          }),
++        ),
++      )
++      return yield* attempt.pipe(
++        Effect.tap(() =>
++          Effect.sync(() => {
++            failures = 0
++            suppressedUntil = 0
++          }),
++        ),
++        Effect.tapError(() =>
++          Effect.gen(function* () {
++            failures += 1
++            const wait = BACKOFF_MS[Math.min(failures, BACKOFF_MS.length - 1)]
++            if (wait > 0) {
++              suppressedUntil = Date.now() + wait
++              // One line per backoff window instead of one per request.
++              yield* Effect.logWarning("opencode-pty daemon unavailable; backing off", {
++                failures,
++                waitMs: wait,
++              })
++            }
++          }),
++        ),
++      )
++    })
+ 
+   const abandon = () => {
+     owner?.socket.destroy()

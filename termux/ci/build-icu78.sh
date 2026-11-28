@@ -73,9 +73,11 @@ SRC="$WORK/icu/source"
 # --- Android TZ patch (same as termux-packages' libicu) ----------------------
 # Prefer $TZ over the Android system property so TZ set by Termux wins.
 PATCH=""
-for cand in /workspace/termux/patches/icu78-android-tz.patch \
-            "$PWD/termux/patches/icu78-android-tz.patch" \
-            "$PWD/../termux/patches/icu78-android-tz.patch"; do
+# Kept outside termux/patches/ on purpose: those are applied to the opencode
+# tree by apply-patches.sh, while this one patches ICU sources.
+for cand in /workspace/termux/icu/icu78-android-tz.patch \
+            "$PWD/termux/icu/icu78-android-tz.patch" \
+            "$PWD/../termux/icu/icu78-android-tz.patch"; do
   [ -f "$cand" ] && PATCH="$cand" && break
 done
 if [ -n "$PATCH" ]; then
@@ -163,3 +165,12 @@ DEB="$ICU_OUT/libicu78_${ICU_VERSION}_aarch64.deb"
 dpkg-deb -Zxz --build --root-owner-group "$PKG_ROOT" "$DEB" >/dev/null
 echo "→ built $DEB"
 sha256sum "$DEB"
+
+# Also drop the raw versioned libs next to the .deb: the opencode packaging
+# step (package-deb.sh LIBS_DIR) embeds them into the opencode .deb, so an
+# opencode install carries its own ICU 78 runtime without a separate package.
+LIBS_OUT="$ICU_OUT/libicu78-libs"
+mkdir -p "$LIBS_OUT"
+cp -a "$WORK/pkg/lib/." "$LIBS_OUT/"
+echo "→ raw libs: $LIBS_OUT"
+ls -la "$LIBS_OUT"

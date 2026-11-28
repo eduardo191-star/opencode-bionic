@@ -56,7 +56,9 @@ KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 mkdir -p "$STAGE/DEBIAN"
 install -m 0755 "$KIT_DIR/opencode-launcher.sh" "$STAGE/$INSTALL_PREFIX/bin/opencode"
 install -m 0755 "$KIT_DIR/fix-android-certs.sh" "$STAGE/$INSTALL_PREFIX/lib/opencode/fix-android-certs.sh"
+install -m 0755 "$KIT_DIR/fix-termux-dns.sh" "$STAGE/$INSTALL_PREFIX/lib/opencode/fix-termux-dns.sh"
 ln -sf fix-android-certs.sh "$STAGE/$INSTALL_PREFIX/lib/opencode/opencode-fix-certs"
+ln -sf fix-termux-dns.sh "$STAGE/$INSTALL_PREFIX/lib/opencode/opencode-fix-dns"
 install -m 0755 "$KIT_DIR/ci/deb-postinst.sh" "$STAGE/DEBIAN/postinst"
 
 # Embed the ICU 78 Bionic runtime (built by ci/build-icu78.sh in CI) so the
@@ -96,7 +98,7 @@ Maintainer: opencode-bionic <noreply@github.com>
 Installed-Size: $SIZE_KB
 Section: devel
 Priority: optional
-Homepage: https://github.com/bd-loser/opencode-bionic
+Homepage: https://github.com/eduardo191-star/opencode-bionic
 Description: AI-powered development tool, Termux/Bionic native build
  opencode compiled with a bun-termux runtime so it runs natively on
  Android/Termux (aarch64) without a glibc shim.

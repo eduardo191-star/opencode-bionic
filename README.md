@@ -15,8 +15,8 @@
 Native TUI, rendered on-device — no proot, no VNC, no WebView:
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/docs/assets/tui-welcome.png" width="49%" alt="opencode welcome page in Termux on Android">
-  <img src="https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/docs/assets/tui-models.png" width="49%" alt="opencode model picker in Termux, including free models">
+  <img src="https://raw.githubusercontent.com/eduardo191-star/opencode-bionic/main/docs/assets/tui-welcome.png" width="49%" alt="opencode welcome page in Termux on Android">
+  <img src="https://raw.githubusercontent.com/eduardo191-star/opencode-bionic/main/docs/assets/tui-models.png" width="49%" alt="opencode model picker in Termux, including free models">
 </p>
 
 Free models are in the picker too — you can start coding without paying for
@@ -29,19 +29,19 @@ Pick a line, paste one command inside Termux:
 **Stable** *(newest upstream release — default, recommended)* — copy, paste, run:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/eduardo191-star/opencode-bionic/main/repo-setup.sh | bash
 ```
 
 **v1** *(legacy 1.x line)*:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | OPENCODE_CHANNEL=v1 bash
+curl -fsSL https://raw.githubusercontent.com/eduardo191-star/opencode-bionic/main/repo-setup.sh | OPENCODE_CHANNEL=v1 bash
 ```
 
 **Dev** *(bleeding edge)*:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/repo-setup.sh | OPENCODE_CHANNEL=dev bash
+curl -fsSL https://raw.githubusercontent.com/eduardo191-star/opencode-bionic/main/repo-setup.sh | OPENCODE_CHANNEL=dev bash
 ```
 
 The script installs the signing key, points apt at this repo, and installs
@@ -50,9 +50,9 @@ typing the commands yourself?
 
 ```bash
 mkdir -p $PREFIX/etc/apt/trusted.gpg.d $PREFIX/etc/apt/sources.list.d
-curl -fsSL https://bd-loser.github.io/opencode-bionic/opencode-bionic.gpg \
+curl -fsSL https://eduardo191-star.github.io/opencode-bionic/opencode-bionic.gpg \
   -o $PREFIX/etc/apt/trusted.gpg.d/opencode-bionic.gpg
-echo "deb [arch=aarch64] https://bd-loser.github.io/opencode-bionic stable main" \
+echo "deb [arch=aarch64] https://eduardo191-star.github.io/opencode-bionic stable main" \
   > $PREFIX/etc/apt/sources.list.d/opencode-bionic.list
 pkg update && pkg install opencode
 ```
@@ -79,14 +79,14 @@ version:
 
 | Channel | Tracks | Releases |
 |---|---|---|
-| **stable** *(default)* | newest upstream release (now 2.x) | [tags](https://github.com/bd-loser/opencode-bionic/releases) |
-| **v1** | newest upstream 1.x release | [prereleases](https://github.com/bd-loser/opencode-bionic/releases?q=prerelease%3Atrue&expanded=true) |
-| **dev** | upstream `dev` branch | [prereleases](https://github.com/bd-loser/opencode-bionic/releases?q=prerelease%3Atrue&expanded=true) |
+| **stable** *(default)* | newest upstream release (now 2.x) | [tags](https://github.com/eduardo191-star/opencode-bionic/releases) |
+| **v1** | newest upstream 1.x release | [prereleases](https://github.com/eduardo191-star/opencode-bionic/releases?q=prerelease%3Atrue&expanded=true) |
+| **dev** | upstream `dev` branch | [prereleases](https://github.com/eduardo191-star/opencode-bionic/releases?q=prerelease%3Atrue&expanded=true) |
 
 **stable tracks whatever upstream tags newest — currently the 2.x line — so it is
 the recommended start.** Still on 1.x? The **v1** channel keeps shipping 1.x
 releases. Live package index:
-[bd-loser.github.io/opencode-bionic](https://bd-loser.github.io/opencode-bionic/).
+[eduardo191-star.github.io/opencode-bionic](https://eduardo191-star.github.io/opencode-bionic/).
 
 ### Web UI
 
@@ -155,6 +155,52 @@ This project assembles the three pieces that make opencode run on Bionic:
 - **this repo** — patch delta, version pins, release pipeline: one command
   installs a single self-contained binary.
 
+## Termux fixes in this fork
+
+Upstream assumes a desktop Linux: a Linux trust store, writable
+`/data/local/tmp`, inotify, and a pty daemon that always starts. On Android
+none of that holds. This fork carries the following, all verified against
+real device logs (see `termux/patches/`):
+
+**TLS without a proxy.** Android keeps its roots in
+`/system/etc/security/cacerts` (+ the Conscrypt APEX and the user store), while
+Bun trusts Linux paths. `$PREFIX/bin/opencode` is a launcher that generates a
+PEM bundle from the Android store (`opencode-fix-certs`) and exports
+`NODE_EXTRA_CA_CERTS` before exec'ing the binary, so no proxy or
+`--insecure` workaround is needed.
+
+**ICU 78 for the stock Bun.** Termux's `bun` links `libicui18n.so.78` /
+`libicuuc.so.78`, but termux-main has moved to ICU 79 (ABI-incompatible) and no
+repository carries 78 — a bare `bun` fails with
+`CANNOT LINK EXECUTABLE "bun": library "libicui18n.so.78" not found`. The
+`.deb` embeds a Bionic ICU 78 build under `lib/opencode/lib`, and the launcher
+puts it on `LD_LIBRARY_PATH`. The same build is published standalone as
+`libicu78` by `icu78.yml`.
+
+**No pty respawn loop.** A failing `opencode-pty` used to be retried from zero
+on every request — 25k+ spawns and 6.5k orphaned runtime directories in one
+session. Now there is a backoff breaker (0/0/2s/10s/30s/60s) with one log line
+per window.
+
+**Bounded watcher memory.** File events were buffered in an unbounded
+`PubSub`, so a slow consumer grew RAM without limit; the buffer now keeps the
+newest 1024 events. `EACCES` on `/data/user/0` (never watchable from the
+sandbox) is treated like `ENOENT` instead of logging an error per watch.
+
+**Correct scratch directory.** `os.tmpdir()` returns `/data/local/tmp`, which
+the app sandbox cannot write. The scratch root now resolves
+`TMPDIR`/`TEMP`/`TMP`/`$PREFIX/tmp` first.
+
+**IPv4-first DNS.** Bionic has no `/etc/resolv.conf`, and carriers often
+blackhole AAAA lookups. On Android the CLI sets `dns.setDefaultResultOrder
+("ipv4first")` so a missing IPv6 route cannot stall a request.
+`termux/fix-termux-dns.sh` writes a working `$PREFIX/etc/resolv.conf` when
+none is present.
+
+**Android is named as Android.** Tool descriptions and diagnostics used to
+report "Linux" on a phone; they now say Android/Termux, and the parcel watcher
+resolves the `-bionic` package name.
+
 ## Docs
 
 - [Architecture & release pipeline](./docs/ARCHITECTURE.md)
@@ -164,7 +210,7 @@ This project assembles the three pieces that make opencode run on Bionic:
 
 This channel's exact build inputs, regenerated automatically on every
 release. The other channel lives on its own branch
-([dev](https://github.com/bd-loser/opencode-bionic/tree/dev)), all sourced from
+([dev](https://github.com/eduardo191-star/opencode-bionic/tree/dev)), all sourced from
 [`versions.json`](./versions.json).
 
 <!-- versions:table -->
@@ -175,6 +221,7 @@ release. The other channel lives on its own branch
 | `@androidtui/core-android-arm64` (native `.so`) | `0.9.7` |
 | `bun-termux` runtime | `1.4.5-patched` ([bd-loser/bun-termux](https://github.com/bd-loser/bun-termux)) |
 | `bun-pty` (Bionic pty `.so`, embedded) | `0.4.11` ([release asset](https://github.com/bd-loser/bun-termux/releases/tag/bun-pty-v0.4.11)) |
+| ICU 78 runtime (Bionic, embedded in the `.deb`) | `78.1` (`libicu78`, built by [`.github/workflows/icu78.yml`](./.github/workflows/icu78.yml)) |
 
 <!-- /versions:table -->
 
@@ -220,7 +267,7 @@ apt can't do it — each line's pool keeps only the newest build. Use the
 release installer with an explicit version, or the `.deb` from the release:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/bd-loser/opencode-bionic/main/install.sh \
+curl -fsSL https://raw.githubusercontent.com/eduardo191-star/opencode-bionic/main/install.sh \
   | OPENCODE_VERSION=2.2.4 bash
 ```
 
