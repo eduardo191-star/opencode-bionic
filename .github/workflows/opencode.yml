@@ -381,12 +381,24 @@ jobs:
         # it here and embed it into the opencode .deb below, so the install
         # is self-contained. All compilation happens on the runner.
         run: |
+          # /workspace is read-only for the container user, and termux-docker
+          # drops inherited env (docker -e never arrives). Ship the settings
+          # through a writable /out mount, which build-icu78.sh sources.
+          ICU_OUT_HOST="$GITHUB_WORKSPACE/out-icu"
+          mkdir -p "$ICU_OUT_HOST"
+          chmod 0777 "$ICU_OUT_HOST"
+          {
+            printf "export ICU_OUT='%s'\n" '/out'
+          } > "$ICU_OUT_HOST/build-env.sh"
+          chmod 0644 "$ICU_OUT_HOST/build-env.sh"
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$ICU_OUT_HOST:/out" \
             -w /workspace \
-            -e ICU_OUT=/workspace/dist \
             termux/termux-docker:aarch64 \
             bash /workspace/termux/ci/build-icu78.sh
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp -a "$ICU_OUT_HOST/libicu78-libs" "$GITHUB_WORKSPACE/dist/libicu78-libs"
           test -d "$GITHUB_WORKSPACE/dist/libicu78-libs"
 
       - name: Package .deb
