@@ -76,7 +76,11 @@ if [ ! -x "$ZIG_ROOT/zig" ]; then
   # Download into $PREFIX/tmp, never /tmp: termux-docker has no /tmp, and
   # curl then fails with "client returned ERROR on write" (exit 23).
   ZIG_TARBALL="$PREFIX/tmp/zig-$ZIG_VERSION.tar.xz"
-  curl -fsSL -o "$ZIG_TARBALL" \
+  # --ipv4 + retries: IPv6 is unreachable on many Termux networks (and in
+  # termux-docker), and without this curl sits on a dead AAAA record until it
+  # times out instead of using the working IPv4 route.
+  curl -fsSL --ipv4 --retry 5 --retry-delay 2 --retry-all-errors \
+    --connect-timeout 20 --max-time 900 -o "$ZIG_TARBALL" \
     "https://ziglang.org/download/$ZIG_VERSION/zig-aarch64-linux-$ZIG_VERSION.tar.xz"
   tar -xJf "$ZIG_TARBALL" -C "$ZIG_ROOT" --strip-components=1
   rm -f "$ZIG_TARBALL"
@@ -105,15 +109,30 @@ if [ -z "$VERSION" ]; then
 fi
 REF="${OPENCODE_UPSTREAM_REF:-}"
 
+# Retries around git transfers: a transient DNS/TLS hiccup on the runner should
+# not fail the whole build, and git leaves no resumable state for --depth 1.
+git_retry() { # command...
+  local attempt=1
+  until "$@"; do
+    if [ "$attempt" -ge 4 ]; then
+      echo "error: git failed after $attempt attempts: $*" >&2
+      return 1
+    fi
+    attempt=$((attempt + 1))
+    echo "   git retry $attempt/4 after a network failure" >&2
+    sleep $((attempt * 3))
+  done
+}
+
 if [ -n "$REF" ]; then
   echo "→ cloning anomalyco/opencode at $REF"
   git -C "$WORK" init -q
   git -C "$WORK" remote add origin https://github.com/anomalyco/opencode.git
-  git -C "$WORK" fetch -q --depth 1 origin "$REF"
+  git_retry git -C "$WORK" fetch -q --depth 1 origin "$REF"
   git -C "$WORK" checkout -q FETCH_HEAD
 else
   echo "→ cloning anomalyco/opencode v$VERSION"
-  git clone -q --depth 1 -b "v${VERSION#v}" \
+  git_retry git clone -q --depth 1 -b "v${VERSION#v}" \
     https://github.com/anomalyco/opencode.git "$WORK"
 fi
 
@@ -203,6 +222,25 @@ printf '#!%s/bin/sh\ncase "$1" in\n  ro.build.version.sdk) echo 24 ;;\n  *) echo
 chmod 0755 "$GETPROP_DIR/getprop"
 echo "→ getprop shim at $GETPROP_DIR/getprop (ro.build.version.sdk=$( "$GETPROP_DIR/getprop" ro.build.version.sdk ))"
 
+# --- network hardening -------------------------------------------------------
+# Measured on a real Termux device and confirmed in termux-docker: IPv6 has no
+# route (curl -6 fails in ~0.15 s while -4 completes), and the image has no
+# /etc/resolv.conf at the path most tools expect (Termux keeps its own at
+# $PREFIX/etc/resolv.conf). Without this, git/zig apt each wait on a dead AAAA
+# record before falling back, and a single timeout aborts the whole build.
+if [ ! -s /etc/resolv.conf ] && [ -s "$PREFIX/etc/resolv.conf" ]; then
+  cp "$PREFIX/etc/resolv.conf" /etc/resolv.conf 2>/dev/null \
+    && echo "→ /etc/resolv.conf copied from \$PREFIX/etc/resolv.conf"
+fi
+# getaddrinfo precedence, where the libc honours gai.conf: rank IPv4 above IPv6.
+if [ -w /etc ] 2>/dev/null; then
+  grep -qs '^precedence ::ffff:0:0/96' /etc/gai.conf 2>/dev/null \
+    || printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf 2>/dev/null || true
+fi
+# Fail slow git transfers instead of hanging on a half-dead connection.
+export GIT_HTTP_LOW_SPEED_LIMIT=1000
+export GIT_HTTP_LOW_SPEED_TIME=60
+
 # Zig verifies TLS against a hardcoded list of system paths and ignores the
 # Termux layout entirely: on Linux it stops at the first of
 #   /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, ...
@@ -238,8 +276,17 @@ fi
 # the actual libc.so/libm.so in $PREFIX/opt/aosp/lib64). Without help it dies
 # with "failed to find libc installation: LibCRuntimeNotFound". Build a libc
 # paths file from those pieces — the layout was verified end to end with a
-# hello-world linked against it — and hand it to build.rs via OPENCODE_ZIG_LIBC,
-# which turns it into `zig build --libc <file>`.
+# hello-world linked against it — and hand it over through ZIG_LIBC below.
+#
+# Never pass it as `zig build --libc <file>`: that links libc into the build
+# runner as well, and on Android the runner then routes std.posix through
+# std.c, where Bionic declares no fanotify_init/fanotify_mark/
+# name_to_handle_at. Ghostty's build.zig compiles std.Build.Watch and the
+# whole build dies with:
+#   error: root source file struct 'c' has no member named 'fanotify_init'
+# ZIG_LIBC is read by the compiler for target compilations and is also
+# inherited by the nested `zig` processes ghostty spawns, while leaving the
+# build runner on raw syscalls. Verified with zig 0.16.0 on aarch64 Bionic.
 AOSP_LIB="$PREFIX/opt/aosp/lib64"
 STAGING="$PWD/zig-bionic-libc"
 rm -rf "$STAGING"
@@ -272,9 +319,10 @@ EOF
 echo "→ zig libc file:"
 sed 's/^/   /' "$LIBC_FILE"
 export OPENCODE_ZIG_LIBC="$LIBC_FILE"
-# ZIG_LIBC is the compiler's own lookup: Ghostty spawns nested `zig` processes
-# that do not inherit the --libc flag, but they do inherit the environment.
-# Verified locally: `ZIG_LIBC=<file> zig build-exe -lc -target aarch64-linux-android.24`
+# ZIG_LIBC is the compiler's own lookup, used for every target compilation and
+# inherited by the nested `zig` processes ghostty spawns (which would not see a
+# flag passed on our command line). Verified locally with zig 0.16.0:
+#   ZIG_LIBC=<file> zig build-exe -lc -target aarch64-linux-android.24 hello.zig
 # links and runs against this file.
 export ZIG_LIBC="$LIBC_FILE"
 
