@@ -7,23 +7,32 @@ daemon without a glibc or musl wheel.
 
 --- a/build.rs
 +++ b/build.rs
-@@ -110,6 +110,19 @@
+@@ -104,7 +104,27 @@
+     }
+     build.arg("--prefix").arg(&install);
+     build.arg("--cache-dir").arg(out.join("zig-cache"));
+-    if env::var("HOST").as_deref() != Ok(target.as_str()) {
++    // Android always needs an explicit target, even for a native build.
++    //
++    // Given a bare `aarch64-linux-android`, Zig shells out to
++    // `/system/bin/getprop` to discover the API level. Inside termux-docker
++    // that binary does not exist, so the build aborts with "unable to resolve
++    // target: ApiLevelQueryFailed". Pinning the API level in the triple skips
++    // the probe and also makes the output reproducible instead of depending on
++    // the build host's SDK.
++    //
++    // The native case used to be skipped by the `HOST != TARGET` guard, which
++    // is exactly what a Termux build hits: both are aarch64 Android.
++    let android_zig_target = match target.as_str() {
++        "aarch64-linux-android" => Some("aarch64-linux-android.24"),
++        "armv7-linux-androideabi" => Some("arm-linux-androideabi.24"),
++        "x86_64-linux-android" => Some("x86_64-linux-android.24"),
++        "i686-linux-android" => Some("x86-linux-android.24"),
++        _ => None,
++    };
++    if let Some(zig_target) = android_zig_target {
++        build.arg(format!("-Dtarget={zig_target}"));
++    } else if env::var("HOST").as_deref() != Ok(target.as_str()) {
+         let zig_target = match target.as_str() {
+             "x86_64-unknown-linux-gnu" => "x86_64-linux-gnu",
              "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
-             "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
-             "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
-+            // Android/Bionic: Termux builds target these. Without an entry here
-+            // a CI cross-build aborts with "unsupported Ghostty target".
-+            //
-+            // The API level is part of the triple on purpose. Given a bare
-+            // `aarch64-linux-android`, Zig shells out to `/system/bin/getprop`
-+            // to discover it, which does not exist inside termux-docker and
-+            // aborts the build with "unable to resolve target:
-+            // ApiLevelQueryFailed". Pinning it also makes the output
-+            // reproducible instead of depending on the build host's SDK.
-+            "aarch64-linux-android" => "aarch64-linux-android.24",
-+            "armv7-linux-androideabi" => "arm-linux-androideabi.24",
-+            "x86_64-linux-android" => "x86_64-linux-android.24",
-+            "i686-linux-android" => "x86-linux-android.24",
-             "x86_64-apple-darwin" => "x86_64-macos",
-             "aarch64-apple-darwin" => "aarch64-macos",
-             "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",
