@@ -23,9 +23,23 @@
 set -euo pipefail
 
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+
+# termux-docker drops inherited environment variables, so the CI job cannot
+# forward ICU_VERSION/ICU_OUT with docker -e. It writes them to a file on the
+# writable /out mount instead; source it when present.
+if [ -r /out/build-env.sh ]; then
+  # shellcheck disable=SC1091
+  . /out/build-env.sh
+fi
+
 ICU_VERSION="${ICU_VERSION:-78.1}"
 ICU_SHA512_DEFAULT="c366398fdb50afc6355a8c45ed1d68a18eaa5f07a5d1c4555becbcfb9d4073e65ebe1e9caf24b93779b11b36cd813c98dd59e4b19f008851f25c7262811c112d"
-ICU_OUT="${ICU_OUT:-$PWD/dist}"
+
+# /workspace is read-only for the container user, so default the artifact
+# directory to the writable /out mount when it exists.
+if [ -z "${ICU_OUT:-}" ]; then
+  if [ -d /out ] && [ -w /out ]; then ICU_OUT=/out; else ICU_OUT="$PWD/dist"; fi
+fi
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
 # Prefer the pin from versions.json (repo single source of truth) when the

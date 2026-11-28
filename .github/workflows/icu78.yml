@@ -49,13 +49,19 @@ jobs:
           OUT_HOST="$GITHUB_WORKSPACE/out-icu"
           mkdir -p "$OUT_HOST"
           chmod 0777 "$OUT_HOST"
+          # termux-docker drops inherited env, so docker -e never reaches the
+          # script. Hand the settings over through the writable /out mount;
+          # build-icu78.sh sources it when present.
+          {
+            printf "export ICU_VERSION='%s'\n" '${{ inputs.version }}'
+            printf "export ICU_VERSION_SET_BY_ENV='%s'\n" '${{ inputs.version != '' && '1' || '0' }}'
+            printf "export ICU_OUT='%s'\n" '/out'
+          } > "$OUT_HOST/build-env.sh"
+          chmod 0644 "$OUT_HOST/build-env.sh"
           docker run --rm \
             -v "$GITHUB_WORKSPACE:/workspace" \
             -v "$OUT_HOST:/out" \
             -w /workspace \
-            -e ICU_VERSION="${{ inputs.version }}" \
-            -e ICU_VERSION_SET_BY_ENV="${{ inputs.version != '' && '1' || '0' }}" \
-            -e ICU_OUT=/out \
             termux/termux-docker:aarch64 \
             bash /workspace/termux/ci/build-icu78.sh
 
