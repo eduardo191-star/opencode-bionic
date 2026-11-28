@@ -45,12 +45,25 @@ fi
 
 echo "=== build-icu78: ICU $ICU_VERSION for Bionic aarch64 (jobs=$JOBS) ==="
 
-command -v clang >/dev/null || { echo "error: clang not found" >&2; exit 1; }
-command -v make  >/dev/null || { echo "error: make not found"  >&2; exit 1; }
-if ! command -v patch >/dev/null 2>&1; then
-  echo "→ installing patch"
-  apt install -y patch >/dev/null 2>&1 || pkg install -y patch >/dev/null
+# termux/termux-docker:aarch64 is a bare bootstrap: no compiler, no autotools.
+# Install what ICU's configure needs before checking for it.
+need() { command -v "$1" >/dev/null 2>&1; }
+MISSING=()
+for tool in clang clang++ make patch curl python3 sha512sum; do
+  need "$tool" || MISSING+=("$tool")
+done
+if [ ${#MISSING[@]} -gt 0 ]; then
+  echo "→ installing build deps (missing: ${MISSING[*]})"
+  PKGS="clang make patch curl python"
+  ( apt update -y && apt install -y $PKGS ) >/dev/null 2>&1 || ( pkg update -y && pkg install -y $PKGS ) >/dev/null 2>&1 || {
+    echo "error: could not install build deps: $PKGS" >&2
+    exit 1
+  }
 fi
+
+for tool in clang clang++ make patch curl python3; do
+  need "$tool" || { echo "error: $tool still missing after install" >&2; exit 1; }
+done
 
 WORK="$(mktemp -d "$PREFIX/tmp/icu78.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
