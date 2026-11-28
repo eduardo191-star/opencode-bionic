@@ -45,7 +45,12 @@ apt update -y
 # compiler for crtbegin_dynamic.o. Without it the Ghostty build dies with
 # "error: failed to create compilation: failed to find libc installation:
 # LibCRuntimeNotFound", which looks like a Zig bug but is a missing package.
-apt install -y git python curl dpkg rust zig clang
+# aosp-libs provides the actual Bionic shared libraries (libc.so, libm.so,
+# libdl.so, liblog.so in $PREFIX/opt/aosp/lib64) that the zig libc paths file
+# links against; build-essential brings make and friends used by cargo build
+# scripts. ndk-multilib is not needed: the crt objects come from ndk-sysroot,
+# a clang dependency that is installed with it.
+apt install -y git python curl dpkg rust zig clang aosp-libs build-essential
 
 rustc -vV | sed -n 's/^host: /  rust host: /p'
 zig version | sed 's/^/  zig: /'
