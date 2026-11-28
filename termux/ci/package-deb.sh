@@ -41,15 +41,24 @@ trap 'rm -rf "$STAGE"' EXIT
 
 # Termux install prefix, relative to the deb root.
 INSTALL_PREFIX="data/data/com.termux/files/usr"
-mkdir -p "$STAGE/$INSTALL_PREFIX/bin"
-cp "$BIN" "$STAGE/$INSTALL_PREFIX/bin/opencode"
-chmod 0755 "$STAGE/$INSTALL_PREFIX/bin/opencode"
+mkdir -p "$STAGE/$INSTALL_PREFIX/bin" "$STAGE/$INSTALL_PREFIX/lib/opencode"
+
+# The compiled binary goes to lib/opencode; $PREFIX/bin/opencode is the
+# launcher, which exports NODE_EXTRA_CA_CERTS (Android CA bundle) before
+# exec'ing it — that is what makes TLS work without a proxy.
+cp "$BIN" "$STAGE/$INSTALL_PREFIX/lib/opencode/opencode"
+chmod 0755 "$STAGE/$INSTALL_PREFIX/lib/opencode/opencode"
+
+KIT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+mkdir -p "$STAGE/DEBIAN"
+install -m 0755 "$KIT_DIR/opencode-launcher.sh" "$STAGE/$INSTALL_PREFIX/bin/opencode"
+install -m 0755 "$KIT_DIR/fix-android-certs.sh" "$STAGE/$INSTALL_PREFIX/lib/opencode/fix-android-certs.sh"
+ln -sf fix-android-certs.sh "$STAGE/$INSTALL_PREFIX/lib/opencode/opencode-fix-certs"
+install -m 0755 "$KIT_DIR/ci/deb-postinst.sh" "$STAGE/DEBIAN/postinst"
 
 # Installed-Size is in KiB, rounded up. dpkg uses this only for UX; be
 # approximate but not wildly wrong.
 SIZE_KB=$(( ( $(stat -c%s "$BIN") + 1023 ) / 1024 ))
-
-mkdir -p "$STAGE/DEBIAN"
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG
 Version: $VERSION

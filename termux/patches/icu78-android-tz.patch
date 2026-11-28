@@ -1,0 +1,24 @@
+Prefer $TZ over the Android system property for the default timezone.
+
+Same change termux-packages carries for its libicu (source-common-putil.cpp.patch):
+on U_PF_ANDROID ICU hardcodes gAndroidTimeZone, which needs a system property
+read that fails from an app sandbox; honoring TZ first lets Termux users (and
+bun's Intl/timezone code) get the right zone.
+
+--- a/source/common/putil.cpp
++++ b/source/common/putil.cpp
+@@ -1132,10 +1132,11 @@
+ 
+ /* This code can be temporarily disabled to test tzname resolution later on. */
+ #ifndef DEBUG_TZNAME
+-#if U_PLATFORM == U_PF_ANDROID
+-    tzid = gAndroidTimeZone;
+-#else
+     tzid = getenv("TZ");
++#if U_PLATFORM == U_PF_ANDROID
++    if (tzid == NULL) {
++        tzid = gAndroidTimeZone;
++    }
+ #endif
+     if (tzid != NULL && isValidOlsonID(tzid)
+ #if U_PLATFORM == U_PF_SOLARIS

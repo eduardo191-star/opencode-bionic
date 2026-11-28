@@ -19,5 +19,9 @@
   "ptyService": {
     "version": "0.2.0",
     "assetUrl": "https://github.com/bd-loser/bun-termux/releases/download/opencode-pty-v0.2.0/opencode-pty-android-aarch64"
+  },
+  "icu78": {
+    "version": "78.1",
+    "sha512": "c366398fdb50afc6355a8c45ed1d68a18eaa5f07a5d1c4555becbcfb9d4073e65ebe1e9caf24b93779b11b36cd813c98dd59e4b19f008851f25c7262811c112d"
   }
 }

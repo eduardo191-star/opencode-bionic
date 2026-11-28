@@ -13,6 +13,9 @@ fail() { echo -e "  ${RED}[FAIL]${NC} $*"; exit 1; }
 warn() { echo -e "  ${YELLOW}[WARN]${NC} $*"; }
 
 OPENCODE_ROOT="${OPENCODE_ROOT:-$(pwd)}"
+# This script lives in the kit's termux/ dir; the launcher and cert fix ship
+# from there (independent of where the build tree is).
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -z "${PREFIX:-}" ]; then
   fail "PREFIX not set. This script must run inside Termux."
@@ -34,15 +37,25 @@ echo "=========================================="
 
 echo ""
 echo "=== Step 1: Copy binary ==="
+KIT_DIR="$SCRIPT_DIR"
 mkdir -p "$PREFIX/lib/opencode"
 cp "$BINARY" "$PREFIX/lib/opencode/opencode"
 chmod 755 "$PREFIX/lib/opencode/opencode"
 ok "Binary copied to $PREFIX/lib/opencode/opencode"
 
 echo ""
-echo "=== Step 2: Create symlink ==="
-ln -sf "$PREFIX/lib/opencode/opencode" "$PREFIX/bin/opencode"
-ok "Symlink created at $PREFIX/bin/opencode"
+echo "=== Step 2: Launcher + Android CA bundle ==="
+# The launcher exports NODE_EXTRA_CA_CERTS (Android trust store) before
+# exec'ing the binary, so TLS works without a proxy.
+install -m 0755 "$KIT_DIR/opencode-launcher.sh" "$PREFIX/bin/opencode"
+install -m 0755 "$KIT_DIR/fix-android-certs.sh" "$PREFIX/lib/opencode/fix-android-certs.sh"
+ln -sf fix-android-certs.sh "$PREFIX/lib/opencode/opencode-fix-certs"
+ok "Launcher installed at $PREFIX/bin/opencode"
+if bash "$PREFIX/lib/opencode/fix-android-certs.sh"; then
+  ok "Android CA bundle generated"
+else
+  warn "Could not generate the Android CA bundle; TLS may need NODE_EXTRA_CA_CERTS set manually"
+fi
 
 echo ""
 echo "=== Step 3: Verify install ==="

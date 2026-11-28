@@ -1,0 +1,84 @@
+name: icu78
+
+run-name: libicu78 ${{ inputs.version || 'pinned' }}
+
+# Build libicu78 (ICU 78.x for Bionic aarch64) inside termux-docker and attach
+# the .deb to a release. Termux's stock bun links libicui18n.so.78 /
+# libicuuc.so.78, which no repository carries anymore (termux-main is on 79,
+# ABI-incompatible). Shipping this package fixes "CANNOT LINK EXECUTABLE bun"
+# without any glibc shim or proxy.
+#
+# Runs on: manual dispatch, weekly, or after a published release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "ICU version (blank = versions.json icu78.version)"
+        required: false
+        default: ""
+      draft:
+        description: "Create the release as a draft"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "47 3 * * 1"
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: icu78
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.event_name != 'release' || github.event.release.draft == false
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build libicu78 inside termux-docker
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -w /workspace \
+            -e ICU_VERSION="${{ inputs.version }}" \
+            -e ICU_VERSION_SET_BY_ENV="${{ inputs.version != '' && '1' || '0' }}" \
+            termux/termux-docker:aarch64 \
+            bash /workspace/termux/ci/build-icu78.sh
+
+      - name: Collect artifact
+        run: |
+          set -eu
+          # build-icu78.sh defaults ICU_OUT to $PWD/dist and the container
+          # runs with -w /workspace, so the .deb is already in dist/.
+          test -n "$(find dist -name '*.deb' -print -quit)" || {
+            echo "error: no .deb produced" >&2; exit 1
+          }
+          ls -la dist
+          ( cd dist && sha256sum *.deb > SHA256SUMS )
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -eu
+          PINNED="$(python3 -c "import json;print(json.load(open('versions.json'))['icu78']['version'])")"
+          VERSION="${INPUT_VERSION:-$PINNED}"
+          TAG="libicu78-v$VERSION"
+          FLAGS=""
+          [ "$DRAFT" = "true" ] && FLAGS="$FLAGS --draft"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG exists — replacing"
+            gh release delete "$TAG" --cleanup-tag --yes
+          fi
+          gh release create "$TAG" $FLAGS \
+            --title "libicu78 $VERSION (Bionic aarch64)" \
+            --notes "ICU 78.x runtime libraries compiled against Bionic for Termux aarch64. Fixes stock Termux bun (CANNOT LINK EXECUTABLE bun: libicui18n.so.78 not found). Install: dpkg -i libicu78_${VERSION}_aarch64.deb — coexists with termux-main libicu 79." \
+            dist/*.deb dist/SHA256SUMS
