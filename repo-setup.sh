@@ -2,7 +2,7 @@
 # One-command setup for the eduardo191-star/opencode-bionic Termux repository.
 # Adds the signing key + sources entry, updates, installs the selected package.
 #   TERMUX_PACKAGE=opencode|camoufox|obscura (default: opencode)
-#   OPENCODE_CHANNEL=stable|v1|dev   (default: stable; legacy "beta" maps to dev)
+#   OPENCODE_CHANNEL=stable|dev   (default: stable; legacy "beta"/"v1" map to dev)
 set -eu
 BASE="https://eduardo191-star.github.io/opencode-bionic"
 CH="${OPENCODE_CHANNEL:-stable}"
@@ -11,9 +11,9 @@ case "$PACKAGE" in
   *[!a-z0-9+.-]*|'') echo "Invalid TERMUX_PACKAGE" >&2; exit 1 ;;
 esac
 case "$CH" in
-  stable|v1|dev) ;;
-  beta) echo "note: the beta channel was retired (upstream removed its beta branch); using dev." >&2; CH=dev ;;
-  *) echo "OPENCODE_CHANNEL must be stable, v1 or dev (got: $CH)" >&2; exit 1 ;;
+  stable|dev) ;;
+  beta|v1) echo "note: the $CH channel was retired; using dev." >&2; CH=dev ;;
+  *) echo "OPENCODE_CHANNEL must be stable or dev (got: $CH)" >&2; exit 1 ;;
 esac
 [ -n "${PREFIX:-}" ] || { echo "Run this inside Termux." >&2; exit 1; }
 command -v curl >/dev/null || { echo "pkg install curl first" >&2; exit 1; }

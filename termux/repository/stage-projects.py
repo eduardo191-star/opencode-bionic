@@ -92,11 +92,11 @@ def main():
                     raise ValueError('Invalid package version')
                 if result.returncode == 0:
                     newest = candidate
-            for channel in ('stable', 'v1', 'dev'):
+            for channel in ('stable', 'dev'):
                 target = Path('pool') / channel
                 target.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(newest, target / newest.name)
-            print(f"Staged {name} {field(newest, 'Version')} in stable, v1, dev", flush=True)
+            print(f"Staged {name} {field(newest, 'Version')} in stable, dev", flush=True)
 
 
 if __name__ == '__main__':
