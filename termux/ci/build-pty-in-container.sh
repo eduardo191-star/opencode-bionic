@@ -107,6 +107,30 @@ export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$PREFIX/bin/clang"
 # the apt rust is newer and builds the crate fine.
 rm -f rust-toolchain.toml
 
+# Zig resolves the *host* target as well, even when -Dtarget is explicit.
+# On a Bionic host it shells out to /system/bin/getprop to learn the Android
+# API level. termux-docker has no such binary (/system is a symlink into
+# $PREFIX/opt/aosp), so the Ghostty build aborts with:
+#
+#   error: spawning or reading from getprop failed (FileNotFound)
+#   error: unable to resolve target: ApiLevelQueryFailed
+#
+# Provide the probe Zig expects, in whichever of the two locations is writable.
+GETPROP_DIR=""
+for candidate in /system/bin "$PREFIX/opt/aosp/bin"; do
+  if [ -d "$candidate" ] && mkdir -p "$candidate" 2>/dev/null && [ -w "$candidate" ]; then
+    GETPROP_DIR="$candidate"
+    break
+  fi
+done
+if [ -z "$GETPROP_DIR" ]; then
+  echo "error: cannot install the getprop shim; Zig cannot resolve the host target" >&2
+  exit 1
+fi
+printf '#!/bin/sh\ncase "$1" in\n  ro.build.version.sdk) echo 24 ;;\n  *) echo "" ;;\nesac\n' > "$GETPROP_DIR/getprop"
+chmod 0755 "$GETPROP_DIR/getprop"
+echo "→ getprop shim at $GETPROP_DIR/getprop (ro.build.version.sdk=$( "$GETPROP_DIR/getprop" ro.build.version.sdk ))"
+
 cargo build --release --locked
 
 BIN="$DAEMON/target/release/opencode-pty"
