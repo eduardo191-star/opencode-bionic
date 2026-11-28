@@ -203,6 +203,36 @@ printf '#!%s/bin/sh\ncase "$1" in\n  ro.build.version.sdk) echo 24 ;;\n  *) echo
 chmod 0755 "$GETPROP_DIR/getprop"
 echo "→ getprop shim at $GETPROP_DIR/getprop (ro.build.version.sdk=$( "$GETPROP_DIR/getprop" ro.build.version.sdk ))"
 
+# Zig verifies TLS against a hardcoded list of system paths and ignores the
+# Termux layout entirely: on Linux it stops at the first of
+#   /etc/ssl/certs/ca-certificates.crt, /etc/pki/tls/certs/ca-bundle.crt, ...
+# and afterwards scans /etc/ssl/certs, /etc/pki/tls/certs and
+# /system/etc/security/cacerts.
+# termux-docker points /etc and /system at $PREFIX/opt/aosp, which ships no
+# CA store, so Zig builds an empty bundle and every dependency fetch from
+# Ghostty fails with "unable to connect to server: TlsInitializationFailed"
+# (the handshake cannot verify the peer). curl is unaffected because it reads
+# Termux's own $PREFIX/etc/tls/cert.pem.
+# Publish that same bundle on the path Zig looks at first.
+CERT_SRC="$PREFIX/etc/tls/cert.pem"
+if [ ! -s "$CERT_SRC" ]; then
+  echo "→ installing ca-certificates for the zig TLS store"
+  apt install -y ca-certificates
+fi
+if [ ! -s "$CERT_SRC" ]; then
+  echo "error: no CA bundle at $CERT_SRC; zig cannot verify HTTPS" >&2
+  exit 1
+fi
+CERT_DST_DIR=/etc/ssl/certs
+if mkdir -p "$CERT_DST_DIR" 2>/dev/null && [ -w "$CERT_DST_DIR" ]; then
+  cp "$CERT_SRC" "$CERT_DST_DIR/ca-certificates.crt"
+  cp "$CERT_SRC" "$CERT_DST_DIR/ca-bundle.crt" 2>/dev/null || true
+  echo "→ zig CA store at $CERT_DST_DIR/ca-certificates.crt ($(grep -c 'BEGIN CERTIFICATE' "$CERT_SRC") certs)"
+else
+  echo "error: cannot provide a CA store for zig at $CERT_DST_DIR" >&2
+  exit 1
+fi
+
 # Zig ships no Bionic libc, and its native detection cannot assemble one from
 # the Termux layout (headers in $PREFIX/include, crt objects in $PREFIX/lib,
 # the actual libc.so/libm.so in $PREFIX/opt/aosp/lib64). Without help it dies
