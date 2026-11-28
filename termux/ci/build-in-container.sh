@@ -176,19 +176,25 @@ then
 fi
 echo "→ bun-pty Bionic embedded: $BUN_PTY_DIR/librust_pty_arm64.so"
 
-# Persistent terminal daemon (@opencode-ai/pty). The official wheels cannot
+# Persistent terminal daemon (@opencode/pty). The official wheels cannot
 # run on Android: the gnu wheel links glibc, and the musl wheel hardcodes its
 # Unix socket under /tmp, which is read-only. bun-termux builds the daemon for
 # Bionic with the socket routed through OPENCODE_PTY_SOCKET_DIR/TMPDIR — this
 # embeds it into the compiled binary as the gnu wheel the resolver looks up.
 # The kernel execs it as a child process; its default runtime dir sits under
 # XDG_STATE_HOME, which Termux resolves to a writable path.
+#
+# The package name must be exactly what packages/cli/script/opencode-pty.ts
+# derives: `@opencode/pty-<platform>-<arch>-<abi>` (glibc → gnu). It used to be
+# `@opencode-ai/...`, a pre-rename name; the resolver never found it, silently
+# compiled the binding to undefined, and every terminal fell back to
+# "Executable not found in $PATH: opencode-pty".
 if [ "${OPENCODE_EMBED_PTY:-1}" = "1" ]; then
 PTYD_VERSION="$(python3 -c \
   "import json;print(json.load(open('/workspace/versions.json'))['ptyService']['version'])")"
 PTYD_URL="$(python3 -c \
   "import json;print(json.load(open('/workspace/versions.json'))['ptyService']['assetUrl'])")"
-PTYD_PKG="$BUILD_ROOT/node_modules/@opencode-ai/pty-linux-arm64-gnu"
+PTYD_PKG="$BUILD_ROOT/node_modules/@opencode/pty-linux-arm64-gnu"
 mkdir -p "$PTYD_PKG/bin"
 echo "→ fetching Bionic opencode-pty daemon $PTYD_VERSION"
 curl -fsSL -o "$PTYD_PKG/bin/opencode-pty" "$PTYD_URL"
@@ -208,7 +214,7 @@ then
 fi
 cat > "$PTYD_PKG/package.json" <<PKGJSON
 {
-  "name": "@opencode-ai/pty-linux-arm64-gnu",
+  "name": "@opencode/pty-linux-arm64-gnu",
   "version": "$PTYD_VERSION",
   "description": "OpenCode persistent PTY service for linux-arm64 (Bionic build)",
   "license": "MIT",

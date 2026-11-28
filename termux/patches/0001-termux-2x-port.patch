@@ -1,42 +1,8 @@
 diff --git a/packages/cli/script/build.ts b/packages/cli/script/build.ts
-index 7f22183..2120aba 100755
+index d9f1df9..274f64b 100755
 --- a/packages/cli/script/build.ts
 +++ b/packages/cli/script/build.ts
-@@ -12,6 +12,33 @@ import { buildAppArchive } from "./app-assets"
- import { verifyArtifact, verifySimulationGraph } from "./verify-artifact"
- import { resolveOpencodePty } from "./opencode-pty"
- 
-+// opentuiAliasPlugin - remap bare @opentui/* imports to @androidtui/*.
-+// Our fork publishes @androidtui/*; isolated linking does not propagate
-+// the root catalog aliases into nested packages.
-+const opentuiAliasPlugin: BunPlugin = {
-+  name: "opentui-alias",
-+  setup(build) {
-+    const remap: Record<string, string> = {
-+      "@opentui/keymap": "@androidtui/keymap",
-+      "@opentui/solid": "@androidtui/solid",
-+      "@opentui/core": "@androidtui/core",
-+    }
-+    build.onResolve({ filter: /^@opentui\// }, (args) => {
-+      const importer = args.importer || ""
-+      if (!/@androidtui[/+]opentui-/.test(importer)) return null
-+      for (const [from, to] of Object.entries(remap)) {
-+        if (args.path === from || args.path.startsWith(from + "/")) {
-+          const rewritten = to + args.path.slice(from.length)
-+          const resolved = Bun.resolveSync(rewritten, path.dirname(importer))
-+          return { path: resolved }
-+        }
-+      }
-+      return null
-+    })
-+  },
-+}
-+
-+
- const dir = path.resolve(import.meta.dirname, "..")
- const binary = "opencode"
- const outdir = path.resolve(
-@@ -108,12 +135,24 @@ const pluginRuntimePlugin: BunPlugin = {
+@@ -127,12 +127,24 @@ const wsReexportPlugin: BunPlugin = {
    },
  }
  
@@ -66,7 +32,7 @@ index 7f22183..2120aba 100755
    const opencodePtyPlugin: BunPlugin = {
      name: "opencode-pty-binary",
      setup(build) {
-@@ -141,7 +180,12 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
+@@ -160,7 +172,12 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
      name: "parcel-watcher-binding",
      setup(build) {
        build.onLoad({ filter: /filesystem[/\\]watcher-binding\.ts$/ }, () => ({
@@ -80,7 +46,7 @@ index 7f22183..2120aba 100755
          loader: "js",
        }))
      },
-@@ -168,7 +222,7 @@ for (const item of targets) {
+@@ -168,7 +185,7 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
    // The machine link's Iroh binding: this target's native package is embedded, and a target with none (Intel Macs)
    // gets `undefined`, which the server takes as Iroh being unavailable.
    const irohPackage =
@@ -89,7 +55,7 @@ index 7f22183..2120aba 100755
        ? undefined
        : `@number0/iroh-${item.os}-${item.arch}${item.os === "linux" ? `-${item.abi === "musl" ? "musl" : "gnu"}` : item.os === "win32" ? "-msvc" : ""}`
    const irohBindingPlugin: BunPlugin = {
-@@ -164,9 +208,9 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
+@@ -201,9 +218,9 @@ export default { path: file, version: ${JSON.stringify(opencodePty.version)}, sh
      external: ["node-gyp"],
      format: "esm",
      minify: true,

@@ -18,7 +18,7 @@ Root causes fixed here:
 
 Applies to: packages/core/src/filesystem/watcher.ts (upstream v2.4.2)
 diff --git a/packages/core/src/filesystem/watcher.ts b/packages/core/src/filesystem/watcher.ts
-index 47c4bd2..d600861 100644
+index 47c4bd2..0715036 100644
 --- a/packages/core/src/filesystem/watcher.ts
 +++ b/packages/core/src/filesystem/watcher.ts
 @@ -92,7 +92,7 @@ export const layer = (options?: Options) =>
@@ -34,9 +34,9 @@ index 47c4bd2..d600861 100644
              return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
            }),
            // A missing directory (ENOENT) ends subscriber streams instead of crashing the watch.
-+          // Android (Termux) also reports EACCES for paths the app sandbox cannot watch —
-+          // typically /data/user/0, the parent of $HOME. Both are normal, not failures:
-+          // log at debug and end the stream so callers fall back to polling.
++          // Android (Termux) also reports EACCES/EPERM for paths the app sandbox cannot watch —
++          // typically /data/user/0, the parent of $HOME. All three are normal, not failures:
++          // end the stream without logging so callers fall back to polling.
            Effect.catch((error) =>
 -            isRecord(error) && error.code === "ENOENT"
 +            isRecord(error) && (error.code === "ENOENT" || error.code === "EACCES" || error.code === "EPERM")
