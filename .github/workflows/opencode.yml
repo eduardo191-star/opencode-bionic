@@ -401,6 +401,23 @@ jobs:
           cp -a "$ICU_OUT_HOST/libicu78-libs" "$GITHUB_WORKSPACE/dist/libicu78-libs"
           test -d "$GITHUB_WORKSPACE/dist/libicu78-libs"
 
+      - name: Build PTY daemon (Bionic, native)
+        # The official @opencode/pty wheels cannot serve Termux: the gnu wheel
+        # links glibc and the musl wheel hardcodes its socket under /tmp, which
+        # the Android sandbox cannot write. Compile it in termux-docker with
+        # termux/pty-patches applied (socket root, shell, child env, /proc).
+        env:
+          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+          OPENCODE_UPSTREAM_REF: ${{ steps.version.outputs.ref }}
+        run: |
+          set -euxo pipefail
+          OUT_HOST="$(bash termux/ci/build-pty-on-runner.sh | tail -n1)"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$OUT_HOST/opencode-pty" "$GITHUB_WORKSPACE/dist/opencode-pty"
+          cp "$OUT_HOST/opencode-pty.sha256" "$GITHUB_WORKSPACE/dist/opencode-pty.sha256"
+          cp "$OUT_HOST/pty-version.txt" "$GITHUB_WORKSPACE/dist/pty-version.txt"
+          ls -la "$GITHUB_WORKSPACE/dist/opencode-pty"
+
       - name: Package .deb
         env:
           VERSION: ${{ steps.version.outputs.release }}
@@ -479,7 +496,41 @@ jobs:
             --notes-file "$NOTES" \
             dist/opencode_${RELEASE}_aarch64.deb \
             dist/opencode \
+            dist/opencode-pty \
+            dist/opencode-pty.sha256 \
             dist/SHA256SUMS
+
+      - name: Publish PTY daemon to npm
+        # Ships the natively built Bionic daemon so `npm i` can provide a
+        # working opencode-pty on Termux without compiling or downloading a
+        # glibc/musl wheel that cannot run there.
+        if: ${{ matrix.leg.draft != true && github.event.inputs.dry_run != 'true' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -eux
+          PTY_VERSION="$(cat dist/pty-version.txt)"
+
+          # Refuse to republish an existing version: npm rejects it anyway, and
+          # an identical tag would silently keep serving the old binary.
+          if npm view "@eduardo191labs/opencode-pty@$PTY_VERSION" version \
+               --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "→ @eduardo191labs/opencode-pty@$PTY_VERSION already published; skipping"
+            exit 0
+          fi
+
+          PKG="$RUNNER_TEMP/pty-npm"
+          rm -rf "$PKG"
+          bash termux/ci/pack-pty-npm.sh \
+            "$GITHUB_WORKSPACE/dist/opencode-pty" "$PTY_VERSION" "$PKG"
+
+          cat > "$PKG/.npmrc" <<'EOF'
+          registry=https://registry.npmjs.org/
+          //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          EOF
+          sed -i 's/^ *//' "$PKG/.npmrc"
+
+          ( cd "$PKG" && npm publish --access public --registry=https://registry.npmjs.org/ )
 
       - name: Chain package-repo sync
         if: ${{ matrix.leg.draft != true && github.event.inputs.dry_run != 'true' }}

@@ -32,3 +32,6 @@ core
 .scripts/
 .direnv/
 .wrangler/
+
+# Downloaded .debs (release artifacts, not sources)
+*.deb

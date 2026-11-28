@@ -14,7 +14,11 @@
 #   4. pty daemon: the embedded daemon may not resolve from $PATH on older
 #      builds ("Executable not found in $PATH: opencode-pty"); the .deb also
 #      ships a real binary under lib/opencode/bin, prepended to PATH here.
-#   5. ICU 78: bundled runtime under lib/opencode/lib (stock Termux bun
+#   5. pty socket: the daemon defaults its socket to /tmp or /dev/shm, and
+#      BOTH are unwritable in the Android sandbox, so it dies at startup with
+#      "error: Permission denied (os error 13)" and every terminal falls back
+#      to spawn-per-command. OPENCODE_PTY_SOCKET_DIR points it at $PREFIX/tmp.
+#   6. ICU 78: bundled runtime under lib/opencode/lib (stock Termux bun
 #      links libicui18n.so.78, absent from every repository).
 set -euo pipefail
 
@@ -47,7 +51,12 @@ if [ -d "$OC_HOME/bin" ]; then
   esac
 fi
 
-# --- 5. bundled ICU 78 runtime -----------------------------------------------
+# --- 5. pty socket dir (both /tmp and /dev/shm are unwritable on Android) -----
+if [ -z "${OPENCODE_PTY_SOCKET_DIR:-}" ]; then
+  export OPENCODE_PTY_SOCKET_DIR="$PREFIX/tmp"
+fi
+
+# --- 6. bundled ICU 78 runtime -----------------------------------------------
 if [ -d "$OC_HOME/lib" ]; then
   case ":${LD_LIBRARY_PATH:-}:" in
     *:"$OC_HOME/lib":*) ;;

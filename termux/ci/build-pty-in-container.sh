@@ -1,0 +1,133 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# Runs INSIDE termux-docker (aarch64). Builds the opencode PTY daemon
+# (packages/process-daemon) natively for Android/Bionic, instead of relying on
+# the prebuilt musl wheel. Publishes the ELF to /out/opencode-pty.
+#
+# Why this exists: the official @opencode/pty wheels cannot serve Termux.
+#   - gnu wheel links glibc (Bionic has no ld-linux)
+#   - musl wheel hardcodes its socket under /tmp, unwritable in the sandbox
+# Building here also applies termux/pty-patches, which fix the socket root,
+# the shell selection, the child environment and the /proc foreground scan.
+#
+# Env inputs (sourced from /out/build-env.sh, because termux-docker drops -e):
+#   OPENCODE_VERSION   upstream tag to build against (default: versions.json)
+#   OPENCODE_UPSTREAM_REF  commit/branch instead of the tag
+#   PTY_VERSION        overrides the daemon crate version stamp
+#
+# Output:
+#   /out/opencode-pty          the aarch64 Bionic daemon
+#   /out/opencode-pty.sha256   its checksum
+#   /out/pty-version.txt       version string that was built
+
+set -euo pipefail
+
+if [ -f /out/build-env.sh ]; then
+  # shellcheck disable=SC1091
+  . /out/build-env.sh
+fi
+
+PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+WORK="${HOME:-/tmp}/pty-build"
+
+echo "=== diag ==="
+id || true
+echo "HOME=$HOME PREFIX=$PREFIX"
+echo "OPENCODE_VERSION=${OPENCODE_VERSION:-<from versions.json>}"
+echo "OPENCODE_UPSTREAM_REF=${OPENCODE_UPSTREAM_REF:-<none, using tag>}"
+(touch /out/.write_test && rm -f /out/.write_test && echo "/out: WRITABLE") \
+  || { echo "/out: NOT WRITABLE — abort"; exit 1; }
+echo "==========="
+
+echo "deb https://packages.termux.dev/apt/termux-main stable main" \
+  > "$PREFIX/etc/apt/sources.list"
+apt update -y
+apt install -y git python curl dpkg rust zig
+
+rustc -vV | sed -n 's/^host: /  rust host: /p'
+zig version | sed 's/^/  zig: /'
+
+rm -rf "$WORK"
+mkdir -p "$WORK"
+
+# --- fetch upstream at the pinned tree ---------------------------------------
+VERSION="${OPENCODE_VERSION:-}"
+if [ -z "$VERSION" ]; then
+  VERSION="$(python3 -c \
+    "import json;print(json.load(open('/workspace/versions.json'))['opencode'])")"
+fi
+REF="${OPENCODE_UPSTREAM_REF:-}"
+
+if [ -n "$REF" ]; then
+  echo "→ cloning anomalyco/opencode at $REF"
+  git -C "$WORK" init -q
+  git -C "$WORK" remote add origin https://github.com/anomalyco/opencode.git
+  git -C "$WORK" fetch -q --depth 1 origin "$REF"
+  git -C "$WORK" checkout -q FETCH_HEAD
+else
+  echo "→ cloning anomalyco/opencode v$VERSION"
+  git clone -q --depth 1 -b "v${VERSION#v}" \
+    https://github.com/anomalyco/opencode.git "$WORK"
+fi
+
+DAEMON="$WORK/packages/process-daemon"
+test -f "$DAEMON/Cargo.toml" || {
+  echo "error: $DAEMON/Cargo.toml missing — upstream moved the crate" >&2
+  exit 1
+}
+
+# --- apply our Bionic patches ------------------------------------------------
+echo "→ applying termux/pty-patches"
+for patch_file in /workspace/termux/pty-patches/*.patch; do
+  echo "   $(basename "$patch_file")"
+  patch -d "$DAEMON" -p1 --forward --batch -i "$patch_file"
+done
+
+echo "→ patched markers"
+grep -c 'aarch64-linux-android' "$DAEMON/build.rs" | sed 's/^/   build.rs android targets: /'
+grep -c 'socket_default_base' "$DAEMON/src/daemon/unix.rs" | sed 's/^/   socket default: /'
+grep -c 'apply_platform_env' "$DAEMON/src/service.rs" | sed 's/^/   platform env: /'
+
+# --- build natively for Bionic ----------------------------------------------
+CRATE_VERSION="$(python3 -c '
+import re,sys
+for line in open(sys.argv[1]):
+    m = re.match(r"\s*version\s*=\s*\"([^\"]+)\"", line)
+    if m:
+        print(m.group(1)); break
+' "$DAEMON/Cargo.toml")"
+VERSION_OUT="${PTY_VERSION:-$CRATE_VERSION}"
+echo "→ daemon crate version: $CRATE_VERSION (published as $VERSION_OUT)"
+
+cd "$DAEMON"
+export CC="$PREFIX/bin/clang"
+export AR="$PREFIX/bin/llvm-ar"
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$PREFIX/bin/clang"
+
+# rust-toolchain.toml pins 1.90.0, which rustup in Termux cannot install;
+# the apt rust is newer and builds the crate fine.
+rm -f rust-toolchain.toml
+
+cargo build --release --locked
+
+BIN="$DAEMON/target/release/opencode-pty"
+test -x "$BIN" || { echo "error: build produced no binary" >&2; exit 1; }
+
+# --- validate it really is a Bionic aarch64 ELF ------------------------------
+python3 - "$BIN" <<'PYELF'
+import struct, sys
+h = open(sys.argv[1], "rb").read(64)
+assert h[:4] == b"\x7fELF", "not an ELF"
+assert h[4] == 2, "not 64-bit"
+assert h[5] == 1, "not little-endian"
+machine = struct.unpack_from("<H", h, 18)[0]
+assert machine == 183, f"not AArch64 (e_machine={machine})"
+PYELF
+echo "→ ELF ok"
+
+install -m 0755 "$BIN" /out/opencode-pty
+printf '%s\n' "$VERSION_OUT" > /out/pty-version.txt
+( cd /out && sha256sum opencode-pty > opencode-pty.sha256 )
+
+echo "=== artifact ==="
+ls -la /out/opencode-pty
+cat /out/opencode-pty.sha256
