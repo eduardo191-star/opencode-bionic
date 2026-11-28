@@ -7,10 +7,11 @@ daemon without a glibc or musl wheel.
 
 --- a/build.rs
 +++ b/build.rs
-@@ -104,12 +104,35 @@
+@@ -104,7 +104,36 @@
      }
      build.arg("--prefix").arg(&install);
      build.arg("--cache-dir").arg(out.join("zig-cache"));
+-    if env::var("HOST").as_deref() != Ok(target.as_str()) {
 +    // Optional explicit libc installation. Zig ships none for Bionic, so a
 +    // native Android build cannot auto-detect one (LibCRuntimeNotFound); the
 +    // CI script generates a libc paths file from ndk-sysroot + aosp-libs and
@@ -21,25 +22,26 @@ daemon without a glibc or musl wheel.
 +            build.arg("--libc").arg(&libc_file);
 +        }
 +    }
-     if env::var("HOST").as_deref() != Ok(target.as_str()) {
++    // Android builds always need an explicit triple with the API level, native
++    // ones included (termux-docker is aarch64 Android, so HOST == TARGET).
++    //
++    // Without the explicit target, zig detects the host itself; that works for
++    // target resolution (with the getprop shim below) but the resulting
++    // compilation then cannot be linked: zig ships no Bionic libc and its
++    // native-mode link line wants crtbegin_static.o plus -lm/-lc/-ldl resolved
++    // differently. With the explicit `aarch64-linux-android.24` target AND the
++    // libc paths file supplied via OPENCODE_ZIG_LIBC (see the container
++    // script), linking succeeds — verified locally with zig 0.16.0.
++    let android_zig_target = match target.as_str() {
++        "aarch64-linux-android" => Some("aarch64-linux-android.24"),
++        "armv7-linux-androideabi" => Some("arm-linux-androideabi.24"),
++        "x86_64-linux-android" => Some("x86_64-linux-android.24"),
++        "i686-linux-android" => Some("x86-linux-android.24"),
++        _ => None,
++    };
++    if let Some(zig_target) = android_zig_target {
++        build.arg(format!("-Dtarget={zig_target}"));
++    } else if env::var("HOST").as_deref() != Ok(target.as_str()) {
          let zig_target = match target.as_str() {
              "x86_64-unknown-linux-gnu" => "x86_64-linux-gnu",
              "aarch64-unknown-linux-gnu" => "aarch64-linux-gnu",
-             "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
-             "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
-+            // Android/Bionic cross builds. The API level belongs in the triple:
-+            // zig would otherwise run /system/bin/getprop to discover it, which
-+            // does not exist on a non-Android build host.
-+            //
-+            // Native Android builds must NOT take this path. Passing an explicit
-+            // -Dtarget makes zig try to provide a libc for the target, which it
-+            // cannot do for Bionic, and it aborts with LibCRuntimeNotFound.
-+            // For the native case zig detects the host itself; the container
-+            // script supplies a getprop shim so that detection succeeds.
-+            "aarch64-linux-android" => "aarch64-linux-android.24",
-+            "armv7-linux-androideabi" => "arm-linux-androideabi.24",
-+            "x86_64-linux-android" => "x86_64-linux-android.24",
-+            "i686-linux-android" => "x86-linux-android.24",
-             "x86_64-apple-darwin" => "x86_64-macos",
-             "aarch64-apple-darwin" => "aarch64-macos",
-             "x86_64-pc-windows-msvc" => "x86_64-windows-msvc",

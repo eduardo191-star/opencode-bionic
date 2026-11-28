@@ -197,11 +197,15 @@ for lib in libc libm libdl liblog; do
   fi
 done
 LIBC_FILE="$STAGING/libc.txt"
+# zig 0.16 (the version termux apt ships) requires the gcc_dir field; 0.17
+# does not. Provide it unconditionally — pointing at the staging dir with the
+# crt objects is as good a place as any, it is only used for compiler lookup.
 cat > "$LIBC_FILE" <<EOF
 include_dir=$PREFIX/include
 sys_include_dir=$PREFIX/include
 crt_dir=$STAGING
 cc_dir=$STAGING
+gcc_dir=$STAGING
 msvc_lib_dir=
 kernel32_lib_dir=
 darwin_sdk_dir=
