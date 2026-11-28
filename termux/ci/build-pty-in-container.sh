@@ -41,7 +41,11 @@ echo "==========="
 echo "deb https://packages.termux.dev/apt/termux-main stable main" \
   > "$PREFIX/etc/apt/sources.list"
 apt update -y
-apt install -y git python curl dpkg rust zig
+# clang is not optional: Zig locates the native Bionic libc by asking a C
+# compiler for crtbegin_dynamic.o. Without it the Ghostty build dies with
+# "error: failed to create compilation: failed to find libc installation:
+# LibCRuntimeNotFound", which looks like a Zig bug but is a missing package.
+apt install -y git python curl dpkg rust zig clang
 
 rustc -vV | sed -n 's/^host: /  rust host: /p'
 zig version | sed 's/^/  zig: /'
