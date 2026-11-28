@@ -4,15 +4,16 @@ run-name: opencode ${{ inputs.channel }}${{ inputs.upstream_ref && format(' @ {0
 # One workflow for every channel and both modes:
 #   channel=auto   detect what's new upstream and build each pending line
 #                  in one run (intended trigger: a poller, or a manual run)
-#   channel=X      force one line (stable/v1/dev); `upstream_ref`/`version`
+#   channel=X      force one line (stable/dev); `upstream_ref`/`version`
 #                  pick the tree; rolling tags are replaced, stable tags
 #                  never are.
 #
 # Each leg checks out the branch carrying its patch kit:
 #   stable -> main (vX.Y.Z)         newest stable tag overall (now 2.x)
-#   v1     -> v1   (vX.Y.Z-v1.<sha>) newest 1.x stable tag (legacy line)
 #   dev    -> dev  (vX.Y.Z-dev.<sha>)
-# Keep this file byte-identical on all three branches.
+# The legacy 1.x line is no longer shipped: upstream 1.x has no
+# packages/process-daemon and its PTY path is not what this fork targets.
+# Keep this file byte-identical on both branches.
 
 on:
   workflow_dispatch:
@@ -20,7 +21,7 @@ on:
       channel:
         description: "auto = scan all lines; or force one"
         type: choice
-        options: [auto, stable, v1, dev]
+        options: [auto, stable, dev]
         default: auto
       upstream_ref:
         description: "With channel!=auto: upstream branch/sha/tag to build (default: the channel's branch head)"
@@ -136,18 +137,17 @@ jobs:
 
           if [ "$CHANNEL" != "auto" ]; then
             # Forced single line.
-            if [ "$CHANNEL" = "stable" ] && [ -z "$REF_IN" ] && [ -z "$VERSION_IN" ]; then
-              echo "channel=stable without ref/version: use auto for the stable bump" >&2; exit 1
-            fi
             SHA=""; VER="$VERSION_IN"; PRE="$PRE_IN"
-            if [ "$CHANNEL" = "v1" ]; then
-              # Legacy 1.x line: rolling tag, built with the 1.x kit (main).
-              # Default ref is the newest v1.x tag unless one is given.
-              REF="${REF_IN:-$(gh api "repos/$UPSTREAM/tags?per_page=100" \
-                --jq '[.[].name|select(test("^v1\\.[0-9]+\\.[0-9]+$"))][0]')}"
-              [ -n "$REF" ] || { echo "error: no v1.x tag upstream" >&2; exit 1; }
-              SHA="$(gh api "repos/$UPSTREAM/commits/$REF" --jq .sha)"
-            elif [ "$CHANNEL" != "stable" ]; then
+            # stable without an explicit ref/version used to abort: rebuilding the
+            # current pin is a legitimate hotfix/retry, so default to the newest
+            # stable tag upstream instead of failing the whole run.
+            if [ "$CHANNEL" = "stable" ] && [ -z "$REF_IN" ] && [ -z "$VERSION_IN" ]; then
+              REF_IN="$(gh release list --repo "$UPSTREAM" --exclude-drafts -L 20 \
+                --json tagName --jq '[.[]|select(.tagName|test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))] | .[0].tagName // empty')"
+              [ -n "$REF_IN" ] || { echo "error: no stable release tag upstream" >&2; exit 1; }
+              echo "channel=stable with no ref/version: defaulting to $REF_IN"
+            fi
+            if [ "$CHANNEL" != "stable" ]; then
               REF="${REF_IN:-$CHANNEL}"   # default: the channel's own branch
               SHA="$(gh api "repos/$UPSTREAM/commits/$REF" --jq .sha)"
             elif [ -n "$REF_IN" ]; then
@@ -161,7 +161,7 @@ jobs:
             # version (e.g. a side build) publish as a normal release: that
             # would hijack /releases/latest.
             [ "$CHANNEL" = "stable" ] || PRE=true
-            case "$CHANNEL" in stable) KIT="main";; v1) KIT="v1";; dev) KIT="dev";; esac
+            case "$CHANNEL" in stable) KIT="main";; dev) KIT="dev";; esac
             # Rolling lines must leave version empty: the build job derives
             # `<ver>-<channel>.<sha8>` from the ref. A leaked probe version
             # would tag a bare vX.Y.Z prerelease instead (§ tags scheme).
@@ -205,27 +205,6 @@ jobs:
                 echo "::error::patches do not apply to upstream $LATEST_TAG — stable skipped; fix the kit on main"
                 git checkout -q -- versions.json README.md
               fi
-              fi
-            fi
-
-            # --- v1: newest 1.x stable tag we haven't shipped yet ----------
-            # The 1.x line still gets upstream patch releases; keep shipping
-            # them on their own channel (rolling tag, so re-runs are safe).
-            V1_TAG="$(gh api "repos/$UPSTREAM/tags?per_page=100" \
-              --jq '[.[].name|select(test("^v1\\.[0-9]+\\.[0-9]+$"))][0]' 2>/dev/null || true)"
-            if [ -z "$V1_TAG" ] || [ "$V1_TAG" = "null" ]; then
-              echo "v1: no 1.x tag upstream — skipping"
-            else
-              v1_sha="$(gh api "repos/$UPSTREAM/commits/$V1_TAG" --jq .sha 2>/dev/null || true)"
-              v1_ver="${V1_TAG#v}"
-              if [ -n "$v1_sha" ]; then
-                v1_shipped="$(gh api "repos/$OURS/releases?per_page=100" --paginate \
-                  --jq "[.[]|select((.tag_name|startswith(\"v${v1_ver}-v1.\")) and (.draft|not))][0].tag_name // empty" | head -1 || true)"
-                if [ -n "$v1_shipped" ]; then
-                  echo "v1: $v1_ver already shipping as $v1_shipped — skipping"
-                else
-                  add_leg v1 v1 "$v1_sha" "" true
-                fi
               fi
             fi
 
@@ -359,15 +338,80 @@ jobs:
       - name: Confirm versions match
         run: bun termux/ci/versions.ts check
 
+      - name: Build PTY daemon (Bionic, native)
+        # The official @opencode/pty wheels cannot serve Termux: the gnu wheel
+        # links glibc and the musl wheel hardcodes its socket under /tmp, which
+        # the Android sandbox cannot write. Compile it in termux-docker with
+        # termux/pty-patches applied (socket root, shell, child env, /proc).
+        # This runs before the opencode build so build-in-container.sh can embed
+        # this exact binary instead of resolving an older npm release.
+        #
+        # Only 2.x carries packages/process-daemon; skip the build when the
+        # upstream tree has no such crate.
+        id: pty
+        env:
+          OPENCODE_VERSION: ${{ steps.version.outputs.version }}
+          OPENCODE_UPSTREAM_REF: ${{ steps.version.outputs.ref }}
+        run: |
+          set -euxo pipefail
+          REF="$OPENCODE_UPSTREAM_REF"
+          if [ -z "$REF" ]; then REF="v$OPENCODE_VERSION"; fi
+          code="$(curl -sS -o /dev/null -w '%{http_code}' \
+            "https://raw.githubusercontent.com/$UPSTREAM/$REF/packages/process-daemon/Cargo.toml")"
+          if [ "$code" != "200" ]; then
+            echo "→ no packages/process-daemon at $REF (HTTP $code); skipping PTY build"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          OUT_HOST="$(bash termux/ci/build-pty-on-runner.sh | tail -n1)"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$OUT_HOST/opencode-pty" "$GITHUB_WORKSPACE/dist/opencode-pty"
+          cp "$OUT_HOST/opencode-pty.sha256" "$GITHUB_WORKSPACE/dist/opencode-pty.sha256"
+          cp "$OUT_HOST/pty-version.txt" "$GITHUB_WORKSPACE/dist/pty-version.txt"
+          echo "built=true" >> "$GITHUB_OUTPUT"
+          ls -la "$GITHUB_WORKSPACE/dist/opencode-pty"
+
       - name: Build inside termux-docker
         env:
           OPENCODE_VERSION: ${{ steps.version.outputs.release }}
           OPENCODE_UPSTREAM_REF: ${{ steps.version.outputs.ref }}
           OPENCODE_CHANNEL: ${{ steps.version.outputs.channel }}
-          # stable and v1 ship the embedded web UI; dev stays lean (it
+          # stable ships the embedded web UI; dev stays lean (it
           # rebuilds hourly, so +25 MB per rolling download is not worth it).
-          OPENCODE_WEB_UI: ${{ (steps.version.outputs.channel == 'stable' || steps.version.outputs.channel == 'v1') && '1' || '0' }}
+          OPENCODE_WEB_UI: ${{ steps.version.outputs.channel == 'stable' && '1' || '0' }}
+          # The daemon built by the previous step; build-in-container.sh embeds
+          # this exact file under the gnu wheel name the resolver derives.
+          # /workspace is how that same directory appears inside the container.
+          # Empty when the leg has no packages/process-daemon (1.x), so the
+          # container falls back to fetching the pinned npm build.
+          OPENCODE_PTY_BIN: ${{ steps.pty.outputs.built == 'true' && '/workspace/dist/opencode-pty' || '' }}
         run: bash termux/ci/build-on-runner.sh
+
+      - name: Build ICU 78 runtime (Bionic)
+        # Stock Termux bun links libicui18n.so.78/libicuuc.so.78, which no
+        # repository carries (termux-main is on 79, ABI-incompatible). Build
+        # it here and embed it into the opencode .deb below, so the install
+        # is self-contained. All compilation happens on the runner.
+        run: |
+          # /workspace is read-only for the container user, and termux-docker
+          # drops inherited env (docker -e never arrives). Ship the settings
+          # through a writable /out mount, which build-icu78.sh sources.
+          ICU_OUT_HOST="$GITHUB_WORKSPACE/out-icu"
+          mkdir -p "$ICU_OUT_HOST"
+          chmod 0777 "$ICU_OUT_HOST"
+          {
+            printf "export ICU_OUT='%s'\n" '/out'
+          } > "$ICU_OUT_HOST/build-env.sh"
+          chmod 0644 "$ICU_OUT_HOST/build-env.sh"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$ICU_OUT_HOST:/out" \
+            -w /workspace \
+            termux/termux-docker:aarch64 \
+            bash /workspace/termux/ci/build-icu78.sh
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp -a "$ICU_OUT_HOST/libicu78-libs" "$GITHUB_WORKSPACE/dist/libicu78-libs"
+          test -d "$GITHUB_WORKSPACE/dist/libicu78-libs"
 
       - name: Package .deb
         env:
@@ -376,7 +420,7 @@ jobs:
           set -eux
           OUT_HOST="$(cd "$GITHUB_WORKSPACE/../out" && pwd)"
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          bash termux/ci/package-deb.sh "$OUT_HOST/opencode" "$VERSION" "$GITHUB_WORKSPACE/dist"
+          bash termux/ci/package-deb.sh "$OUT_HOST/opencode" "$VERSION" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/libicu78-libs"
           cp "$OUT_HOST/opencode" "$GITHUB_WORKSPACE/dist/opencode"
           ( cd "$GITHUB_WORKSPACE/dist" && sha256sum opencode "opencode_${VERSION}_aarch64.deb" > SHA256SUMS )
 
@@ -442,12 +486,46 @@ jobs:
             fi
           fi
           # shellcheck disable=SC2086
+          ASSETS="dist/opencode_${RELEASE}_aarch64.deb dist/opencode dist/SHA256SUMS"
+          if [ -f dist/opencode-pty ]; then
+            ASSETS="$ASSETS dist/opencode-pty dist/opencode-pty.sha256"
+          fi
           gh release create "$TAG" $FLAGS \
             --title "$TITLE" \
             --notes-file "$NOTES" \
-            dist/opencode_${RELEASE}_aarch64.deb \
-            dist/opencode \
-            dist/SHA256SUMS
+            $ASSETS
+
+      - name: Publish PTY daemon to npm
+        # Ships the natively built Bionic daemon so `npm i` can provide a
+        # working opencode-pty on Termux without compiling or downloading a
+        # glibc/musl wheel that cannot run there.
+        if: ${{ matrix.leg.draft != true && github.event.inputs.dry_run != 'true' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -eux
+          PTY_VERSION="$(cat dist/pty-version.txt)"
+
+          # Refuse to republish an existing version: npm rejects it anyway, and
+          # an identical tag would silently keep serving the old binary.
+          if npm view "@eduardo191labs/opencode-pty@$PTY_VERSION" version \
+               --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
+            echo "→ @eduardo191labs/opencode-pty@$PTY_VERSION already published; skipping"
+            exit 0
+          fi
+
+          PKG="$RUNNER_TEMP/pty-npm"
+          rm -rf "$PKG"
+          bash termux/ci/pack-pty-npm.sh \
+            "$GITHUB_WORKSPACE/dist/opencode-pty" "$PTY_VERSION" "$PKG"
+
+          cat > "$PKG/.npmrc" <<'EOF'
+          registry=https://registry.npmjs.org/
+          //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
+          EOF
+          sed -i 's/^ *//' "$PKG/.npmrc"
+
+          ( cd "$PKG" && npm publish --access public --registry=https://registry.npmjs.org/ )
 
       - name: Chain package-repo sync
         if: ${{ matrix.leg.draft != true && github.event.inputs.dry_run != 'true' }}

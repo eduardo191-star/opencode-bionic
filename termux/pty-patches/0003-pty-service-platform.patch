@@ -1,0 +1,177 @@
+Make the PTY service work on Android: shell, environment and /proc.
+
+- default_shell(): $SHELL first, then a real bash under the Termux prefix.
+  The POSIX fallback /bin/sh is Android's mksh, a different runtime with
+  different builtins and globbing.
+- apply_platform_env(): the daemon starts detached, so children inherit a
+  possibly minimal environment. Guarantee PATH (with $PREFIX/bin), HOME and
+  TMPDIR unless the caller set them explicitly, otherwise every command in
+  the terminal fails as 'command not found'.
+- foreground_process(): Android sets target_os="android", not "linux", so
+  the /proc scan that detects the foreground process was compiled out.
+
+--- a/src/service.rs
++++ b/src/service.rs
+@@ -1,4 +1,4 @@
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ use std::collections::HashSet;
+ use std::collections::{HashMap, VecDeque};
+ use std::env;
+@@ -747,6 +747,12 @@
+         }
+         command.env("TERM", "xterm-256color");
+         command.env("COLORTERM", "truecolor");
++        // The daemon is spawned detached by the client, so its own environment is
++        // whatever that process had. On Termux a detached daemon can start with a
++        // PATH that lacks $PREFIX/bin, which makes every command in the terminal
++        // fail with "command not found". Guarantee the essentials unless the
++        // caller already supplied them explicitly.
++        apply_platform_env(&mut command, &request.env);
+ 
+         let child = pair
+             .slave
+@@ -1738,7 +1744,7 @@
+     }
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ fn foreground_process(master: &dyn MasterPty) -> Option<String> {
+     let foreground_group = master.process_group_leader()?;
+     let tty = master.tty_name();
+@@ -1772,12 +1778,12 @@
+         .map(|process| process.name.clone())
+ }
+ 
+-#[cfg(not(any(windows, target_os = "linux")))]
++#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+ fn foreground_process(_master: &dyn MasterPty) -> Option<String> {
+     None
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ struct ProcStat {
+     pid: i32,
+     ppid: i32,
+@@ -1785,7 +1791,7 @@
+     name: String,
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ fn read_process(pid: i32) -> Option<ProcStat> {
+     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+     let fields = stat
+@@ -1803,14 +1809,14 @@
+     })
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ fn process_attached_to_tty(pid: i32, tty: &std::path::Path) -> bool {
+     [0, 1, 2]
+         .into_iter()
+         .any(|fd| std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).is_ok_and(|path| path == tty))
+ }
+ 
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ fn process_depth(pid: i32, parents: &HashMap<i32, i32>) -> usize {
+     let mut current = pid;
+     let mut seen = HashSet::new();
+@@ -2134,15 +2140,87 @@
+ }
+ 
+ fn default_shell() -> String {
+-    env::var("SHELL").unwrap_or_else(|_| {
+-        if cfg!(windows) {
+-            "cmd.exe".to_string()
+-        } else {
+-            "/bin/sh".to_string()
++    // $SHELL first: on Termux this is $PREFIX/bin/bash, while the POSIX
++    // fallback /bin/sh is Android's mksh (a different runtime, different
++    // builtins and globbing). Prefer a real bash on the Android prefix, then
++    // the POSIX locations, and only then /bin/sh.
++    if let Ok(shell) = env::var("SHELL") {
++        let path = std::path::Path::new(&shell);
++        if path.is_absolute() && path.exists() {
++            return shell;
++        }
++    }
++    if cfg!(windows) {
++        return "cmd.exe".to_string();
++    }
++    const CANDIDATES: &[&str] = &[
++        "/data/data/com.termux/files/usr/bin/bash",
++        "/bin/bash",
++        "/usr/bin/bash",
++        "/bin/sh",
++    ];
++    for candidate in CANDIDATES {
++        if std::path::Path::new(candidate).exists() {
++            return (*candidate).to_string();
++        }
++    }
++    "/bin/sh".to_string()
++}
++
++/// Ensures a PTY child can actually run commands in a Termux sandbox.
++///
++/// The daemon is started detached, so the child inherits whatever environment
++/// that process had. On Android/Bionic that is frequently minimal: no
++/// `PREFIX/bin` on `PATH` (every command fails as "not found"), no `HOME` (git,
++/// npm and shells misbehave), and no `TMPDIR` (programs fall back to the
++/// unwritable `/tmp`). Only fill in what the caller did not set explicitly.
++#[cfg(any(target_os = "linux", target_os = "android"))]
++fn apply_platform_env(command: &mut CommandBuilder, explicit: &HashMap<String, String>) {
++    let requested = |key: &str| explicit.contains_key(key);
++
++    if !requested("PATH") {
++        let mut entries: Vec<String> = Vec::new();
++        for dir in [
++            "/data/data/com.termux/files/usr/bin",
++            "/data/data/com.termux/files/usr/bin/applets",
++            "/system/bin",
++            "/system/xbin",
++        ] {
++            if std::path::Path::new(dir).is_dir() {
++                entries.push(dir.to_string());
++            }
++        }
++        if let Ok(current) = env::var("PATH") {
++            for part in current.split(':') {
++                if !part.is_empty() && !entries.iter().any(|entry| entry == part) {
++                    entries.push(part.to_string());
++                }
++            }
+         }
+-    })
++        if !entries.is_empty() {
++            command.env("PATH", entries.join(":"));
++        }
++    }
++
++    if !requested("HOME") {
++        if let Some(home) = env::var_os("HOME") {
++            command.env("HOME", home);
++        }
++    }
++
++    if !requested("TMPDIR") {
++        // std::env::temp_dir() already honours TMPDIR; this only covers a daemon
++        // that lost it and would otherwise point children at /tmp.
++        let temp = env::temp_dir();
++        if temp.is_absolute() && temp != std::path::Path::new("/tmp") {
++            command.env("TMPDIR", temp);
++        }
++    }
+ }
+ 
++#[cfg(not(any(target_os = "linux", target_os = "android")))]
++fn apply_platform_env(_command: &mut CommandBuilder, _explicit: &HashMap<String, String>) {}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;

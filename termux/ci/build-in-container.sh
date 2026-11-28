@@ -85,7 +85,82 @@ fi
 bash /workspace/termux/ci/prepare-build-tree.sh "${FETCH_ARGS[@]}"
 
 cd "$BUILD_ROOT"
-bun install
+# The root pin aliases @opencode/pty-linux-arm64-gnu to our fork
+# (@eduardo191labs/opencode-pty). On a first release — or a draft/dry run — that
+# version may not exist on npm yet, and bun would fail the whole install over an
+# optional dependency whose binary we inject locally a few lines below anyway.
+# Drop just that alias and retry instead of losing the entire build.
+if ! bun install; then
+  echo "→ bun install failed; retrying without the unpublished pty fork pin" >&2
+  python3 - "$BUILD_ROOT/package.json" <<'PYDROP'
+import json, sys
+p = json.load(open(sys.argv[1]))
+key = "@opencode/pty-linux-arm64-gnu"
+for field in ("overrides", "optionalDependencies"):
+    p.get(field, {}).pop(key, None)
+json.dump(p, open(sys.argv[1], "w"), indent=2)
+open(sys.argv[1], "a").write("\n")
+PYDROP
+  bun install
+  echo "→ installed without the fork pin; daemon is embedded from the build artifact" >&2
+fi
+
+# The embedded web UI (`vite build` in packages/app) runs through node-shebang
+# bins under node_modules/.bin (`#!/usr/bin/env node`). The container has no
+# node, Termux has no /usr/bin/env, and the build user cannot create one
+# (root-owned /usr). Install node, then rewrite the bins the app build invokes
+# into Termux-bash wrappers that exec node directly.
+if [ "${OPENCODE_WEB_UI:-0}" = "1" ]; then
+  apt install -y nodejs-lts
+  node --version || { echo "error: node missing after nodejs-lts install" >&2; exit 1; }
+  NODE_BIN="${PREFIX:-/data/data/com.termux/files/usr}/bin/node"
+  FIXED=0
+  while IFS= read -r bin; do
+    # .bin entries are usually symlinks; read the resolved target's shebang.
+    target="$(readlink -f "$bin" 2>/dev/null || echo "$bin")"
+    head -1 "$target" 2>/dev/null | grep -qE '^#!/usr/bin/(env +)?node' || continue
+    printf '#!%s/bin/bash\nexec "%s" "%s" "$@"\n' \
+      "${PREFIX:-/data/data/com.termux/files/usr}" "$NODE_BIN" "$target" > "$bin.tmp.$$"
+    chmod +x "$bin.tmp.$$"
+    rm -f "$bin"
+    mv "$bin.tmp.$$" "$bin"
+    FIXED=$((FIXED+1))
+  done < <(find "$BUILD_ROOT" \( -type f -o -type l \) -path '*/node_modules/.bin/*' 2>/dev/null)
+  echo "→ rewrote $FIXED node-shebang bin(s) under node_modules/.bin"
+
+  # lightningcss (Vite's CSS engine, pulled in by Tailwind v4) ships prebuilt
+  # napi binaries per platform. `lightningcss-android-arm64` only exists from
+  # 1.30.2 on, while the app pins 1.30.1, so loading the vite config dies with
+  # "Cannot find module '../lightningcss.android-arm64.node'". Drop in the
+  # closest published android build — the binding surface is unchanged across
+  # patch releases.
+  LC_TMP="$(mktemp -d)"
+  while IFS= read -r lc_pkg; do
+    lc_dir="$(dirname "$lc_pkg")"
+    [ -f "$lc_dir/lightningcss.android-arm64.node" ] && continue
+    lc_ver="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["version"])' "$lc_pkg")"
+    lc_pick="$(python3 - "$lc_ver" <<'PY'
+import json, sys, urllib.request
+installed = sys.argv[1]
+def meta(spec):
+    url = "https://registry.npmjs.org/lightningcss-android-arm64/" + spec
+    with urllib.request.urlopen(url, timeout=60) as r:
+        return json.load(r)
+try:
+    d = meta(installed)
+except Exception:
+    d = meta("latest")
+print(d["version"] + " " + d["dist"]["tarball"])
+PY
+)"
+    lc_use="${lc_pick%% *}"; lc_url="${lc_pick#* }"
+    echo "  lightningcss: lightningcss@$lc_ver -> android-arm64 $lc_use"
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o "$LC_TMP/lc.tgz" "$lc_url"
+    tar xzf "$LC_TMP/lc.tgz" -C "$LC_TMP"
+    cp "$LC_TMP/package/lightningcss.android-arm64.node" "$lc_dir/"
+  done < <(find "$BUILD_ROOT" -type f -path '*/node_modules/lightningcss/package.json' 2>/dev/null)
+  rm -rf "$LC_TMP"
+fi
 
 # Terminal sessions ride on bun-pty, whose npm prebuilt is glibc-linked
 # (libpthread.so.0) and cannot dlopen on Bionic. Overwrite the npm artifact
@@ -119,22 +194,61 @@ then
 fi
 echo "→ bun-pty Bionic embedded: $BUN_PTY_DIR/librust_pty_arm64.so"
 
-# Persistent terminal daemon (@opencode-ai/pty). The official wheels cannot
+# Persistent terminal daemon (@opencode/pty). The official wheels cannot
 # run on Android: the gnu wheel links glibc, and the musl wheel hardcodes its
-# Unix socket under /tmp, which is read-only. bun-termux builds the daemon for
-# Bionic with the socket routed through OPENCODE_PTY_SOCKET_DIR/TMPDIR — this
-# embeds it into the compiled binary as the gnu wheel the resolver looks up.
-# The kernel execs it as a child process; its default runtime dir sits under
-# XDG_STATE_HOME, which Termux resolves to a writable path.
+# Unix socket under /tmp, which is read-only. We publish our own patched
+# daemon (@eduardo191labs/opencode-pty) built natively for Bionic aarch64;
+# versions.json pins which version. It is embedded here under the gnu wheel
+# name the resolver derives (`@opencode/pty-linux-arm64-gnu`), so the compiled
+# binary carries the Bionic daemon without a glibc or musl wheel.
+#
+# The package name must be exactly what packages/cli/script/opencode-pty.ts
+# derives: `@opencode/pty-<platform>-<arch>-<abi>` (glibc → gnu).
 if [ "${OPENCODE_EMBED_PTY:-1}" = "1" ]; then
 PTYD_VERSION="$(python3 -c \
   "import json;print(json.load(open('/workspace/versions.json'))['ptyService']['version'])")"
+PTYD_PACKAGE="$(python3 -c \
+  "import json;v=json.load(open('/workspace/versions.json'))['ptyService'];print(v.get('package') or '@eduardo191labs/opencode-pty')")"
 PTYD_URL="$(python3 -c \
-  "import json;print(json.load(open('/workspace/versions.json'))['ptyService']['assetUrl'])")"
-PTYD_PKG="$BUILD_ROOT/node_modules/@opencode-ai/pty-linux-arm64-gnu"
+  "import json;print(json.load(open('/workspace/versions.json'))['ptyService'].get('assetUrl') or '')")"
+PTYD_PKG="$BUILD_ROOT/node_modules/@opencode/pty-linux-arm64-gnu"
 mkdir -p "$PTYD_PKG/bin"
-echo "→ fetching Bionic opencode-pty daemon $PTYD_VERSION"
-curl -fsSL -o "$PTYD_PKG/bin/opencode-pty" "$PTYD_URL"
+PTYD_STAGE="$(mktemp -d)"
+PTYD_GOT=""
+
+# A daemon compiled earlier in this same run wins: it is byte-identical to what
+# the release publishes, and npm cannot have that fresh version yet.
+if [ -n "${OPENCODE_PTY_BIN:-}" ] && [ -f "$OPENCODE_PTY_BIN" ]; then
+  cp "$OPENCODE_PTY_BIN" "$PTYD_PKG/bin/opencode-pty"
+  PTYD_GOT="local:$OPENCODE_PTY_BIN"
+fi
+
+# Prefer the published npm package: it is the same artifact the CI built and
+# published, so release and npm can never disagree. Fall back to the release
+# asset URL from versions.json for offline or first-publish builds.
+if [ -z "$PTYD_GOT" ]; then
+echo "→ fetching Bionic opencode-pty daemon ($PTYD_PACKAGE@$PTYD_VERSION)"
+if (cd "$PTYD_STAGE" && npm pack "$PTYD_PACKAGE@$PTYD_VERSION" --silent >/dev/null 2>&1); then
+  PTYD_TGZ="$(ls "$PTYD_STAGE"/*.tgz 2>/dev/null | head -n1)"
+  if [ -n "$PTYD_TGZ" ]; then
+    tar -xzf "$PTYD_TGZ" -C "$PTYD_STAGE"
+    if [ -f "$PTYD_STAGE/package/bin/opencode-pty" ]; then
+      cp "$PTYD_STAGE/package/bin/opencode-pty" "$PTYD_PKG/bin/opencode-pty"
+      PTYD_GOT="npm:$PTYD_PACKAGE@$PTYD_VERSION"
+    fi
+  fi
+fi
+if [ -z "$PTYD_GOT" ] && [ -n "$PTYD_URL" ]; then
+  echo "   npm fetch failed/empty; falling back to $PTYD_URL"
+  curl -fsSL -o "$PTYD_PKG/bin/opencode-pty" "$PTYD_URL"
+  PTYD_GOT="asset:$PTYD_URL"
+fi
+fi
+rm -rf "$PTYD_STAGE"
+if [ -z "$PTYD_GOT" ]; then
+  echo "error: could not obtain the opencode-pty daemon (no npm package, no assetUrl)" >&2
+  exit 1
+fi
 chmod 0755 "$PTYD_PKG/bin/opencode-pty"
 if ! python3 - "$PTYD_PKG/bin/opencode-pty" <<'PYELF'
 import struct, sys
@@ -151,7 +265,7 @@ then
 fi
 cat > "$PTYD_PKG/package.json" <<PKGJSON
 {
-  "name": "@opencode-ai/pty-linux-arm64-gnu",
+  "name": "@opencode/pty-linux-arm64-gnu",
   "version": "$PTYD_VERSION",
   "description": "OpenCode persistent PTY service for linux-arm64 (Bionic build)",
   "license": "MIT",
@@ -164,7 +278,7 @@ cat > "$PTYD_PKG/package.json" <<PKGJSON
   "files": ["bin"]
 }
 PKGJSON
-echo "→ pty daemon embedded: $PTYD_PKG/bin/opencode-pty"
+echo "→ pty daemon embedded from $PTYD_GOT: $PTYD_PKG/bin/opencode-pty"
 else
   echo "→ skipping pty daemon embed (OPENCODE_EMBED_PTY=0); binding compiles to undefined"
 fi

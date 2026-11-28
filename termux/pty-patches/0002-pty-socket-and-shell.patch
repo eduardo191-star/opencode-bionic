@@ -1,0 +1,91 @@
+Fix the default socket root and shell on Android/Bionic.
+
+/ has no writable /tmp on Android: /tmp exists inside the read-only system
+image, so UnixListener::bind() fails with EACCES (os error 13) and the daemon
+dies at startup, making every terminal in opencode fall back to
+spawn-per-command. Prefer OPENCODE_PTY_SOCKET_DIR, then std::env::temp_dir()
+(which honours TMPDIR, set by Termux to $PREFIX/tmp), and only then /tmp.
+Also reject too-long sun_path values up front with an actionable message
+instead of a bare EINVAL from bind().
+
+--- a/src/daemon/unix.rs
++++ b/src/daemon/unix.rs
+@@ -160,7 +160,19 @@
+         fs::canonicalize(directory).context("failed to resolve PTY runtime directory")?;
+     let root = socket_root()?;
+     ensure_private_directory(&root)?;
+-    Ok(socket_file(&root, &directory))
++    let file = socket_file(&root, &directory);
++    // Bionic's sockaddr_un.sun_path is 108 bytes including the NUL, and a
++    // longer path fails at bind() with EINVAL. Termux prefixes are deep
++    // (/data/data/com.termux/files/usr/tmp), so fail early with an actionable
++    // message instead of a bare syscall error.
++    let len = file.as_os_str().as_bytes().len();
++    if len > 107 {
++        bail!(
++            "PTY socket path is too long for sun_path ({len} > 107): {} (set OPENCODE_PTY_SOCKET_DIR to a shorter directory)",
++            file.display()
++        );
++    }
++    Ok(file)
+ }
+ 
+ // The default path stays short enough for sun_path; temp cleaners skip sockets.
+@@ -173,7 +185,12 @@
+ 
+ fn resolve_socket_root(directory: Option<PathBuf>, uid: u32) -> Result<PathBuf> {
+     let base = match directory {
+-        None => PathBuf::from("/tmp"),
++        // Not a hardcoded "/tmp": on Android/Bionic (Termux) /tmp is a real
++        // directory inside the read-only system image, so binding there fails
++        // with EACCES and every terminal falls back to spawn-per-command.
++        // std::env::temp_dir() honours TMPDIR first and is writable wherever
++        // the sandbox actually allows it.
++        None => socket_default_base()?,
+         Some(directory) if !directory.is_absolute() => {
+             bail!("OPENCODE_PTY_SOCKET_DIR must be an absolute path")
+         }
+@@ -191,6 +208,26 @@
+     Ok(base.join(format!("opencode-pty-{uid}")))
+ }
+ 
++// Picks where the default socket root lives. The historical "/tmp" is wrong on
++// Android: /tmp exists in the read-only system image, so bind() fails with
++// EACCES. TMPDIR (set by Termux to $PREFIX/tmp) is the first choice; otherwise
++// fall back to the real temp dir, and only then to "/tmp" for POSIX hosts that
++// have no TMPDIR.
++fn socket_default_base() -> Result<PathBuf> {
++    if let Some(dir) = std::env::var_os("OPENCODE_PTY_SOCKET_DIR") {
++        let dir = PathBuf::from(dir);
++        if dir.is_absolute() {
++            return Ok(dir);
++        }
++    }
++    let temp = std::env::temp_dir();
++    let writable = temp.is_absolute() && std::fs::metadata(&temp).is_ok_and(|m| m.is_dir());
++    if writable {
++        return Ok(temp);
++    }
++    Ok(PathBuf::from("/tmp"))
++}
++
+ fn socket_file(root: &Path, canonical_directory: &Path) -> PathBuf {
+     let digest = Sha256::digest(canonical_directory.as_os_str().as_bytes());
+     let name = digest[..16]
+@@ -256,10 +293,12 @@
+ 
+     #[test]
+     fn socket_root_preserves_default_uid_directory() {
+-        assert_eq!(
+-            resolve_socket_root(None, 12345).unwrap(),
+-            PathBuf::from("/tmp/opencode-pty-12345")
+-        );
++        // The default base is TMPDIR (writable everywhere, including Android),
++        // not a hardcoded /tmp; the uid child stays the same.
++        let expected = socket_default_base()
++            .unwrap()
++            .join("opencode-pty-12345");
++        assert_eq!(resolve_socket_root(None, 12345).unwrap(), expected);
+     }
+ 
+     #[test]
