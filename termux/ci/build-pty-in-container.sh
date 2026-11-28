@@ -73,10 +73,13 @@ ZIG_ROOT="$PREFIX/opt/zig-$ZIG_VERSION"
 if [ ! -x "$ZIG_ROOT/zig" ]; then
   echo "→ installing zig $ZIG_VERSION (official tarball)"
   mkdir -p "$ZIG_ROOT"
-  curl -fsSL -o /tmp/zig.tar.xz \
+  # Download into $PREFIX/tmp, never /tmp: termux-docker has no /tmp, and
+  # curl then fails with "client returned ERROR on write" (exit 23).
+  ZIG_TARBALL="$PREFIX/tmp/zig-$ZIG_VERSION.tar.xz"
+  curl -fsSL -o "$ZIG_TARBALL" \
     "https://ziglang.org/download/$ZIG_VERSION/zig-aarch64-linux-$ZIG_VERSION.tar.xz"
-  tar -xJf /tmp/zig.tar.xz -C "$ZIG_ROOT" --strip-components=1
-  rm -f /tmp/zig.tar.xz
+  tar -xJf "$ZIG_TARBALL" -C "$ZIG_ROOT" --strip-components=1
+  rm -f "$ZIG_TARBALL"
 fi
 export PATH="$ZIG_ROOT:$PATH"
 hash -r
