@@ -199,6 +199,11 @@ EOF
 echo "→ zig libc file:"
 sed 's/^/   /' "$LIBC_FILE"
 export OPENCODE_ZIG_LIBC="$LIBC_FILE"
+# ZIG_LIBC is the compiler's own lookup: Ghostty spawns nested `zig` processes
+# that do not inherit the --libc flag, but they do inherit the environment.
+# Verified locally: `ZIG_LIBC=<file> zig build-exe -lc -target aarch64-linux-android.24`
+# links and runs against this file.
+export ZIG_LIBC="$LIBC_FILE"
 
 cargo build --release --locked
 
