@@ -76,16 +76,37 @@ test -f "$DAEMON/Cargo.toml" || {
 }
 
 # --- apply our Bionic patches ------------------------------------------------
-echo "→ applying termux/pty-patches"
+echo "→ applying termux/pty-patches to $DAEMON"
 for patch_file in /workspace/termux/pty-patches/*.patch; do
   echo "   $(basename "$patch_file")"
-  patch -d "$DAEMON" -p1 --forward --batch -i "$patch_file"
+  if ! patch -d "$DAEMON" -p1 --forward --batch -i "$patch_file"; then
+    echo "error: $(basename "$patch_file") did not apply; refusing to build unpatched" >&2
+    exit 1
+  fi
 done
 
+# A patch that silently no-ops (upstream drift, already-applied hunk) would
+# produce a daemon that builds but still uses /tmp and Android's mksh. Assert
+# the actual code each patch is supposed to introduce.
 echo "→ patched markers"
-grep -c 'aarch64-linux-android' "$DAEMON/build.rs" | sed 's/^/   build.rs android targets: /'
-grep -c 'socket_default_base' "$DAEMON/src/daemon/unix.rs" | sed 's/^/   socket default: /'
-grep -c 'apply_platform_env' "$DAEMON/src/service.rs" | sed 's/^/   platform env: /'
+expect_marker() { # file pattern minimum
+  local found
+  found="$(grep -c "$2" "$DAEMON/$1" 2>/dev/null || true)"
+  printf '   %-28s %s (need >= %s)\n' "$1 $2" "${found:-0}" "$3"
+  if [ "${found:-0}" -lt "$3" ]; then
+    echo "error: $1 is missing '$2'; patch did not take effect" >&2
+    exit 1
+  fi
+}
+expect_marker build.rs 'aarch64-linux-android' 1
+expect_marker build.rs 'android_zig_target' 1
+expect_marker src/daemon/unix.rs 'socket_default_base' 1
+expect_marker src/service.rs 'apply_platform_env' 1
+expect_marker src/service.rs 'target_os = "android"' 1
+test -z "$(find "$DAEMON" -name '*.rej' -print -quit)" || {
+  echo "error: rejected hunks left behind" >&2
+  exit 1
+}
 
 # --- build natively for Bionic ----------------------------------------------
 CRATE_VERSION="$(python3 -c '
@@ -127,7 +148,10 @@ if [ -z "$GETPROP_DIR" ]; then
   echo "error: cannot install the getprop shim; Zig cannot resolve the host target" >&2
   exit 1
 fi
-printf '#!/bin/sh\ncase "$1" in\n  ro.build.version.sdk) echo 24 ;;\n  *) echo "" ;;\nesac\n' > "$GETPROP_DIR/getprop"
+# The shebang must be the absolute Termux path: termux-docker has no /bin/sh
+# (`/bin` does not resolve), so `#!/bin/sh` makes execve fail with
+# "bad interpreter: No such file or directory" and Zig still sees ENOENT.
+printf '#!%s/bin/sh\ncase "$1" in\n  ro.build.version.sdk) echo 24 ;;\n  *) echo "" ;;\nesac\n' "$PREFIX" > "$GETPROP_DIR/getprop"
 chmod 0755 "$GETPROP_DIR/getprop"
 echo "→ getprop shim at $GETPROP_DIR/getprop (ro.build.version.sdk=$( "$GETPROP_DIR/getprop" ro.build.version.sdk ))"
 
