@@ -67,7 +67,9 @@ if [ -n "$LIBS_DIR" ]; then
   mkdir -p "$STAGE/$INSTALL_PREFIX/lib/opencode/lib"
   cp -a "$LIBS_DIR/." "$STAGE/$INSTALL_PREFIX/lib/opencode/lib/"
   # cp -a preserves the builder's umask; dpkg-deb rejects files the installing
-  # user can't read (libicudata is ~30 MB, must be world-readable 0644).
+  # user can't read (libicudata is ~30 MB, must be world-readable 0644) and the
+  # dynamic linker needs +x on every path component to traverse the dir.
+  chmod 0755 "$STAGE/$INSTALL_PREFIX/lib/opencode/lib"
   chmod 0644 "$STAGE/$INSTALL_PREFIX/lib/opencode/lib/"*
   echo "→ embedded ICU libs: $(ls "$STAGE/$INSTALL_PREFIX/lib/opencode/lib" | tr '\n' ' ')"
 fi
