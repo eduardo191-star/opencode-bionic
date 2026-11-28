@@ -34,12 +34,37 @@ export PTY_VERSION='${PTY_VERSION:-}'
 EOF
 chmod 0644 "$OUT_HOST/build-env.sh"
 
+# Keep the full container log on the host and echo it to stderr: the workflow
+# captures this script with `| tail -n1` to read OUT_HOST, which would otherwise
+# throw away every diagnostic the container prints on stdout (zig version, libc
+# file contents, patch markers). stderr survives and lands in the Actions log.
+CONTAINER_LOG="$OUT_HOST/container.log"
+: > "$CONTAINER_LOG"
+
+set +e
 docker run --rm \
   -v "$GITHUB_WORKSPACE:/workspace" \
   -v "$OUT_HOST:/out" \
   -w /workspace \
   termux/termux-docker:aarch64 \
-  bash /workspace/termux/ci/build-pty-in-container.sh
+  bash /workspace/termux/ci/build-pty-in-container.sh 2>&1 | tee -a "$CONTAINER_LOG"
+DOCKER_RC="${PIPESTATUS[0]}"
+set -e
+
+# Mirror the interesting parts to stderr so they show up even when stdout is
+# consumed by the caller's `tail -n1`.
+if [ -s "$CONTAINER_LOG" ]; then
+  {
+    echo "───── container log (filtered) ─────"
+    grep -aE 'zig|libc|crt|aosp|getprop|patch|marker|error|warning: ' "$CONTAINER_LOG" | tail -n 80 || true
+    echo "───── end container log ─────"
+  } >&2
+fi
+
+if [ "$DOCKER_RC" -ne 0 ]; then
+  echo "error: PTY container exited with $DOCKER_RC" >&2
+  exit "$DOCKER_RC"
+fi
 
 test -x "$OUT_HOST/opencode-pty" || {
   echo "error: build produced no opencode-pty" >&2
