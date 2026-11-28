@@ -26,6 +26,9 @@ usage() {
 BIN="${1:-}"
 VERSION="${2:-}"
 OUTDIR="${3:-}"
+# Optional 4th arg: dir with ICU 78 Bionic libs (from ci/build-icu78.sh) to
+# embed under lib/opencode/lib — the install then carries its own ICU runtime.
+LIBS_DIR="${4:-}"
 [ -z "$BIN" ] || [ -z "$VERSION" ] || [ -z "$OUTDIR" ] && usage
 [ -f "$BIN" ] || { echo "error: $BIN not found" >&2; exit 1; }
 command -v dpkg-deb >/dev/null || { echo "error: dpkg-deb not on PATH" >&2; exit 1; }
@@ -55,6 +58,30 @@ install -m 0755 "$KIT_DIR/opencode-launcher.sh" "$STAGE/$INSTALL_PREFIX/bin/open
 install -m 0755 "$KIT_DIR/fix-android-certs.sh" "$STAGE/$INSTALL_PREFIX/lib/opencode/fix-android-certs.sh"
 ln -sf fix-android-certs.sh "$STAGE/$INSTALL_PREFIX/lib/opencode/opencode-fix-certs"
 install -m 0755 "$KIT_DIR/ci/deb-postinst.sh" "$STAGE/DEBIAN/postinst"
+
+# Embed the ICU 78 Bionic runtime (built by ci/build-icu78.sh in CI) so the
+# install is self-contained: stock Termux bun links libicui18n.so.78, which no
+# repository carries. The launcher adds this dir to LD_LIBRARY_PATH.
+if [ -n "$LIBS_DIR" ]; then
+  [ -d "$LIBS_DIR" ] || { echo "error: LIBS_DIR '$LIBS_DIR' is not a directory" >&2; exit 1; }
+  mkdir -p "$STAGE/$INSTALL_PREFIX/lib/opencode/lib"
+  cp -a "$LIBS_DIR/." "$STAGE/$INSTALL_PREFIX/lib/opencode/lib/"
+  # cp -a preserves the builder's umask; dpkg-deb rejects files the installing
+  # user can't read (libicudata is ~30 MB, must be world-readable 0644).
+  chmod 0644 "$STAGE/$INSTALL_PREFIX/lib/opencode/lib/"*
+  echo "→ embedded ICU libs: $(ls "$STAGE/$INSTALL_PREFIX/lib/opencode/lib" | tr '\n' ' ')"
+fi
+
+# Ship the pty daemon binary where the launcher's PATH prepends to: older
+# builds resolve it from $PATH and log "Executable not found in $PATH:
+# opencode-pty", falling back to slow spawn-per-command shells.
+PTYD_SRC="$(find "$(dirname "$BIN")" -name 'opencode-pty*' -type f 2>/dev/null | head -1 || true)"
+if [ -n "$PTYD_SRC" ]; then
+  mkdir -p "$STAGE/$INSTALL_PREFIX/lib/opencode/bin"
+  cp "$PTYD_SRC" "$STAGE/$INSTALL_PREFIX/lib/opencode/bin/opencode-pty"
+  chmod 0755 "$STAGE/$INSTALL_PREFIX/lib/opencode/bin/opencode-pty"
+  echo "→ embedded pty daemon: $(basename "$PTYD_SRC")"
+fi
 
 # Installed-Size is in KiB, rounded up. dpkg uses this only for UX; be
 # approximate but not wildly wrong.
