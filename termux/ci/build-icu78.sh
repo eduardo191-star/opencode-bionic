@@ -105,9 +105,16 @@ fi
 # --- configure + build (native: the container/runner is aarch64) -------------
 cd "$SRC"
 echo "→ configure"
+# ICU's configure and its helper scripts carry `#!/bin/sh`, which does not exist
+# in the Termux container (Termux has no /bin at all). Run the script through
+# bash and point autoconf's CONFIG_SHELL at it, so the sub-scripts it spawns
+# (config.guess, config.sub, ...) use the same interpreter.
+SH_BIN="$(command -v bash || echo "$PREFIX/bin/bash")"
+[ -x "$SH_BIN" ] || { echo "error: no usable shell (bash) found" >&2; exit 1; }
 CC=clang CXX=clang++ \
 CFLAGS="-O2 -fPIC" CXXFLAGS="-O2 -fPIC" \
-./configure \
+CONFIG_SHELL="$SH_BIN" \
+"$SH_BIN" ./configure \
   --prefix="$PREFIX" \
   --disable-samples \
   --disable-tests \
