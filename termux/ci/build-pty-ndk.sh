@@ -165,21 +165,45 @@ if bad:
 PYMARK
 
 # --- zig libc paths file -----------------------------------------------------
-# Zig ships no Bionic libc. Point it at the NDK sysroot, keeping the crt
-# objects and the stub shared objects in the same directory (that is where zig
-# looks for both), which is exactly how the NDK lays it out.
-LIBC_FILE="$WORK/libc-android.txt"
+# Zig ships no Bionic libc. Point it at the NDK sysroot: the crt objects and
+# the stub libc.so/libm.so/libdl.so live there, which is what --libc needs.
+#
+# Zig does not turn the paths file into linker search paths, so -lc/-lm/-ldl
+# would still fail. build.rs passes --search-prefix with this file's directory,
+# and zig expands that to `-L <prefix>/lib`, so stage the stub libraries in a
+# `lib/` subdirectory next to libc.txt.
+LIBC_DIR="$WORK/android-libc"
+rm -rf "$LIBC_DIR"
+mkdir -p "$LIBC_DIR/lib"
+cp "$CRT_DIR"/*.o "$LIBC_DIR/" 2>/dev/null || true
+for lib in libc.so libm.so libdl.so liblog.so libunwindstack.so; do
+  [ -f "$CRT_DIR/$lib" ] && cp "$CRT_DIR/$lib" "$LIBC_DIR/lib/"
+done
+# Some NDK revisions keep the stubs one level up.
+for lib in libc.so libm.so libdl.so liblog.so; do
+  if [ ! -f "$LIBC_DIR/lib/$lib" ] && [ -f "$SYS_LIB/$lib" ]; then
+    cp "$SYS_LIB/$lib" "$LIBC_DIR/lib/"
+  fi
+done
+test -f "$LIBC_DIR/lib/libc.so" || {
+  echo "error: no libc.so stub found for API $ANDROID_API" >&2
+  ls -la "$CRT_DIR" >&2 || true
+  exit 1
+}
+
+LIBC_FILE="$LIBC_DIR/libc.txt"
 cat > "$LIBC_FILE" <<EOF
 include_dir=$SYSROOT/usr/include
 sys_include_dir=$SYSROOT/usr/include
-crt_dir=$CRT_DIR
-cc_dir=$CRT_DIR
-gcc_dir=$CRT_DIR
+crt_dir=$LIBC_DIR
+cc_dir=$LIBC_DIR
+gcc_dir=$LIBC_DIR
 msvc_lib_dir=
 kernel32_lib_dir=
 darwin_sdk_dir=
 EOF
 log "zig libc file: $LIBC_FILE"
+log "zig search prefix: $LIBC_DIR (lib/ holds $(ls "$LIBC_DIR/lib" | wc -l) stubs)"
 
 # --- cargo build -------------------------------------------------------------
 log "building opencode-pty for aarch64-linux-android$ANDROID_API"
@@ -206,6 +230,9 @@ export OPENCODE_ZIG_LIBC="$LIBC_FILE"
 # ZIG_LIBC is the compiler's own lookup, inherited by the nested zig processes
 # ghostty spawns (they never see a command-line flag).
 export ZIG_LIBC="$LIBC_FILE"
+# The API level the daemon is built for; build.rs turns it into
+# aarch64-linux-android<api> and must match the NDK stubs staged above.
+export OPENCODE_ZIG_API="$ANDROID_API"
 
 cargo build --release --locked --target aarch64-linux-android
 
