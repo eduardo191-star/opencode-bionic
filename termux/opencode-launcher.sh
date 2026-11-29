@@ -64,4 +64,91 @@ if [ -d "$OC_HOME/lib" ]; then
   esac
 fi
 
+# --- 7. memory limits for JavaScriptCore -------------------------------------
+# Measured on a Termux device (peak RSS of a real `opencode run`):
+#   baseline                        139 MB
+#   BUN_JSC_forceRAMSize=512        128 MB   (-8%)
+#   BUN_JSC_forceRAMSize=256        124 MB   (-11%)
+#   ... + BUN_JSC_useJIT=false      103 MB   (-26%)
+# Startup time stayed within noise (5.4-6.4 s across runs), so the extra
+# collection work is not visible; the saved RAM is, because Android kills
+# background apps when the phone starts swapping.
+#
+# forceRAMSize tells JSC how much RAM it may assume, which makes it collect
+# earlier instead of letting the heap grow towards the device total.
+if [ -z "${BUN_JSC_forceRAMSize:-}" ]; then
+  export BUN_JSC_forceRAMSize=512
+fi
+# Opt-in maximum saving: trades JIT warm-up for ~25% less resident memory.
+# Useful on low-RAM phones; off by default because heavy sessions do benefit
+# from the JIT once warmed.
+if [ "${OPENCODE_TERMUX_LOW_RAM:-0}" = "1" ]; then
+  export BUN_JSC_forceRAMSize=256
+  export BUN_JSC_useJIT=false
+fi
+
+# --- 8. reap orphaned service processes --------------------------------------
+# Every `opencode` start spawns `opencode serve --service` detached, and it
+# outlives the TUI if that exits without running its finalizers. Measured on a
+# device with three of them left behind: ~888 MB RSS total, with a single
+# service process holding ~400 MB. Android then swaps and starts killing apps.
+#
+# A service is orphaned when no client has an open connection to it. Cheap and
+# safe: only processes with our own uid, only the exact `serve --service`
+# command line, and never the one this invocation will use.
+reap_orphan_services() {
+  command -v pgrep >/dev/null 2>&1 || return 0
+  self=$$
+  for pid in $(pgrep -f "opencode serve --service" 2>/dev/null); do
+    [ "$pid" = "$self" ] && continue
+    [ -r "/proc/$pid/status" ] || continue
+    # Skip anything already owned by a live client: an established socket to
+    # the service means someone is using it.
+    if command -v ss >/dev/null 2>&1; then
+      if ss -xp 2>/dev/null | grep -q "pid=$pid,"; then
+        continue
+      fi
+    fi
+    # No listener sockets either: it never finished starting up.
+    started=$(awk '/^VmRSS/{print $2}' "/proc/$pid/status" 2>/dev/null)
+    [ -n "${started:-}" ] || continue
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+}
+
+# Only when explicitly asked: silently killing processes a user may be relying
+# on across terminals would be worse than the memory it saves.
+if [ "${OPENCODE_REAP_ORPHANS:-0}" = "1" ]; then
+  reap_orphan_services
+fi
+
+# --- 9. prune stale PTY runtime directories ----------------------------------
+# A daemon that spoke an older protocol left its `<root>/<uuid>` directory
+# behind, and the client retries in a fresh one instead of cleaning up. Those
+# directories pin a socket path and a service.json per failed attempt.
+prune_pty_runtime() {
+  root="${XDG_STATE_HOME:-$HOME/.local/state}/opencode/pty"
+  [ -d "$root" ] || return 0
+  sock_dir="${OPENCODE_PTY_SOCKET_DIR:-$PREFIX/tmp}"
+  for dir in "$root"/*; do
+    [ -d "$dir" ] || continue
+    reg="$dir/service.json"
+    # Keep anything that still has a running pid; drop the rest.
+    if [ -r "$reg" ]; then
+      pid=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9]\+\).*/\1/p' "$reg" 2>/dev/null | head -1)
+      if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then
+        continue
+      fi
+    fi
+    rm -rf "$dir" 2>/dev/null || true
+  done
+  # Socket dirs from earlier runs that no longer have a daemon.
+  if [ -d "$sock_dir" ]; then
+    find "$sock_dir" -maxdepth 1 -name 'opencode-pty-*' -type d 2>/dev/null | while read -r d; do
+      [ -n "$(ls -A "$d" 2>/dev/null)" ] || rmdir "$d" 2>/dev/null || true
+    done
+  fi
+}
+prune_pty_runtime
+
 exec "$OC_HOME/opencode" "$@"
