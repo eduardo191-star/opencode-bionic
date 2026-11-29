@@ -165,11 +165,15 @@ jobs:
           PKG="$RUNNER_TEMP/pty-npm"
           rm -rf "$PKG"
           bash termux/ci/pack-pty-npm.sh dist/opencode-pty "$PTY_VERSION" "$PKG"
-          cat > "$PKG/.npmrc" <<'EOF'
-          registry=https://registry.npmjs.org/
-          //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
-          EOF
-          sed -i 's/^ *//' "$PKG/.npmrc"
+          # Show which account the secret authenticates as; a token that cannot
+          # write the scope returns a misleading E404 from the registry.
+          {
+            echo "registry=https://registry.npmjs.org/"
+            echo "//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}"
+          } > "$PKG/.npmrc"
+          chmod 0600 "$PKG/.npmrc"
+          ( cd "$PKG" && npm whoami --registry=https://registry.npmjs.org/ ) \
+            || { echo "error: NPM_TOKEN is not a valid npm auth token" >&2; exit 1; }
           ( cd "$PKG" && npm publish --access public --registry=https://registry.npmjs.org/ )
           echo "published=true" >> "$GITHUB_OUTPUT"
 
