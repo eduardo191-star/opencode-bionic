@@ -153,6 +153,10 @@ checks = [
     ("build.rs", "OPENCODE_ZIG_API", 2),
     ("src/daemon/unix.rs", "socket_default_base", 3),
     ("src/service.rs", "apply_platform_env", 3),
+    # Termux sizing: a patch that silently no-ops would ship desktop-sized
+    # buffers again, which is paid per open terminal.
+    ("src/service.rs", "REPLAY_CAPACITY: usize = 512 * 1024", 1),
+    ("src/service.rs", "OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(4)", 1),
 ]
 bad = []
 for name, needle, minimum in checks:
