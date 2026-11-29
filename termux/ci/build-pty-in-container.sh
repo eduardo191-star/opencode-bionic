@@ -40,13 +40,31 @@ echo "==========="
 
 echo "deb https://packages.termux.dev/apt/termux-main stable main" \
   > "$PREFIX/etc/apt/sources.list"
-apt update -y
+
+# apt update is retried: the extra repos (TUR, glibc) sit behind Cloudflare and
+# intermittently fail to deliver their index, which aborts the whole build with
+# exit 100 before any compilation starts.
+apt_update() {
+  local attempt=1
+  while [ "$attempt" -le 4 ]; do
+    if apt update -y; then
+      return 0
+    fi
+    echo "   apt update failed (attempt $attempt/4); retrying" >&2
+    attempt=$((attempt + 1))
+    sleep $((attempt * 3))
+  done
+  # A stale-but-present index still lets apt resolve termux-main packages, so
+  # only warn: the package install below is the real gate.
+  echo "warning: apt update kept failing; continuing with the cached index" >&2
+}
+apt_update
 
 # Step 1: extra repositories first, separately, so the toolchain below can
 # resolve packages that live outside termux-main (glibc comes from
 # glibc-repo; TUR hosts additional builds).
 apt install -y tur-repo glibc-repo
-apt update -y
+apt_update
 
 # Step 2: the toolchain itself.
 # clang is not optional: Zig locates the native Bionic libc by asking a C
