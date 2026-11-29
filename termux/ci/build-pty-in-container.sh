@@ -153,6 +153,26 @@ case "$(zig version)" in
     ;;
 esac
 
+# --- network hardening -------------------------------------------------------
+# Must run before the first git/Ghostty download. Measured on a real Termux
+# device and confirmed in termux-docker: IPv6 has no route (curl -6 fails in
+# ~0.15 s while -4 completes), and the image has no /etc/resolv.conf at the
+# path most tools expect (Termux keeps its own at $PREFIX/etc/resolv.conf).
+# Without this, git waits on a dead AAAA record before falling back, and one
+# timeout aborts the whole build.
+if [ ! -s /etc/resolv.conf ] && [ -s "$PREFIX/etc/resolv.conf" ]; then
+  cp "$PREFIX/etc/resolv.conf" /etc/resolv.conf 2>/dev/null \
+    && echo "→ /etc/resolv.conf copied from \$PREFIX/etc/resolv.conf"
+fi
+# getaddrinfo precedence, where the libc honours gai.conf: rank IPv4 above IPv6.
+if [ -w /etc ] 2>/dev/null; then
+  grep -qs '^precedence ::ffff:0:0/96' /etc/gai.conf 2>/dev/null \
+    || printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf 2>/dev/null || true
+fi
+# Fail slow git transfers instead of hanging on a half-dead connection.
+export GIT_HTTP_LOW_SPEED_LIMIT=1000
+export GIT_HTTP_LOW_SPEED_TIME=60
+
 rm -rf "$WORK"
 mkdir -p "$WORK"
 
@@ -276,25 +296,6 @@ fi
 printf '#!%s/bin/sh\ncase "$1" in\n  ro.build.version.sdk) echo 24 ;;\n  *) echo "" ;;\nesac\n' "$PREFIX" > "$GETPROP_DIR/getprop"
 chmod 0755 "$GETPROP_DIR/getprop"
 echo "→ getprop shim at $GETPROP_DIR/getprop (ro.build.version.sdk=$( "$GETPROP_DIR/getprop" ro.build.version.sdk ))"
-
-# --- network hardening -------------------------------------------------------
-# Measured on a real Termux device and confirmed in termux-docker: IPv6 has no
-# route (curl -6 fails in ~0.15 s while -4 completes), and the image has no
-# /etc/resolv.conf at the path most tools expect (Termux keeps its own at
-# $PREFIX/etc/resolv.conf). Without this, git/zig apt each wait on a dead AAAA
-# record before falling back, and a single timeout aborts the whole build.
-if [ ! -s /etc/resolv.conf ] && [ -s "$PREFIX/etc/resolv.conf" ]; then
-  cp "$PREFIX/etc/resolv.conf" /etc/resolv.conf 2>/dev/null \
-    && echo "→ /etc/resolv.conf copied from \$PREFIX/etc/resolv.conf"
-fi
-# getaddrinfo precedence, where the libc honours gai.conf: rank IPv4 above IPv6.
-if [ -w /etc ] 2>/dev/null; then
-  grep -qs '^precedence ::ffff:0:0/96' /etc/gai.conf 2>/dev/null \
-    || printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf 2>/dev/null || true
-fi
-# Fail slow git transfers instead of hanging on a half-dead connection.
-export GIT_HTTP_LOW_SPEED_LIMIT=1000
-export GIT_HTTP_LOW_SPEED_TIME=60
 
 # Zig verifies TLS against a hardcoded list of system paths and ignores the
 # Termux layout entirely: on Linux it stops at the first of
