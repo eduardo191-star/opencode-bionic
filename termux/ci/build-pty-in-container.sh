@@ -88,6 +88,61 @@ fi
 export PATH="$ZIG_ROOT:$PATH"
 hash -r
 
+# Zig's build runner is compiled for the host (aarch64 Android here) and that
+# target implies libc, so std.posix routes every call through std.c. Bionic
+# headers declare no fanotify_init/fanotify_mark/name_to_handle_at at any API
+# level (checked at 24/26/30/35), yet std.Build.Watch uses exactly those three
+# for .linux, so every ghostty build died with:
+#   error: root source file struct 'c' has no member named 'fanotify_init'
+# Passing --libc never helped: the runner is a separate compilation and it is
+# always linked against libc on Android.
+# The kernel syscalls do exist in Bionic, they are just not exposed by the
+# headers, so point those three calls at zig's raw linux implementation when
+# the target is Android. Everything else keeps using std.c as before.
+if ! grep -q 'android has no fanotify in its headers' "$ZIG_ROOT/lib/std/posix.zig"; then
+  echo "→ patching zig's posix.zig so fanotify uses raw syscalls on Android"
+  python3 - "$ZIG_ROOT/lib/std/posix.zig" <<'PYFX'
+import sys
+path = sys.argv[1]
+src = open(path).read()
+
+pairs = [
+    (
+        "    const rc = system.fanotify_init(flags, event_f_flags);",
+        "    // android has no fanotify in its headers, but the syscall exists.\n"
+        "    const rc = if (builtin.abi.isAndroid())\n"
+        "        linux.fanotify_init(flags, event_f_flags)\n"
+        "    else\n"
+        "        system.fanotify_init(flags, event_f_flags);",
+    ),
+    (
+        "    const rc = system.fanotify_mark(fanotify_fd, flags, mask, dirfd, pathname);",
+        "    // android has no fanotify in its headers, but the syscall exists.\n"
+        "    const rc = if (builtin.abi.isAndroid())\n"
+        "        linux.fanotify_mark(fanotify_fd, flags, mask, dirfd, pathname)\n"
+        "    else\n"
+        "        system.fanotify_mark(fanotify_fd, flags, mask, dirfd, pathname);",
+    ),
+    (
+        "    switch (errno(system.name_to_handle_at(dirfd, pathname_z, handle, mount_id, flags))) {",
+        "    // android has no name_to_handle_at in its headers either.\n"
+        "    const rc = if (builtin.abi.isAndroid())\n"
+        "        linux.name_to_handle_at(dirfd, pathname_z, handle, mount_id, flags)\n"
+        "    else\n"
+        "        system.name_to_handle_at(dirfd, pathname_z, handle, mount_id, flags);\n"
+        "    switch (errno(rc)) {",
+    ),
+]
+
+for old, new in pairs:
+    assert src.count(old) == 1, "posix.zig changed upstream: " + old.strip()
+    src = src.replace(old, new, 1)
+
+open(path, "w").write(src)
+print("patched posix.zig")
+PYFX
+fi
+
 rustc -vV | sed -n 's/^host: /  rust host: /p'
 zig version | sed 's/^/  zig: /'
 case "$(zig version)" in
