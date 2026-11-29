@@ -87,6 +87,15 @@ if [ "${OPENCODE_TERMUX_LOW_RAM:-0}" = "1" ]; then
   export BUN_JSC_useJIT=false
 fi
 
+# --- 7b. TUI animation frame rate --------------------------------------------
+# The animation clock defaults to 60 fps for every animated element. On a phone
+# that is sustained CPU and battery for spinners and short transitions, and a
+# terminal cannot draw faster than its own refresh anyway. 30 is visually the
+# same for the TUI's brief transitions and halves the work (patch 0009).
+if [ -z "${OPENCODE_TUI_FPS:-}" ]; then
+  export OPENCODE_TUI_FPS=30
+fi
+
 # --- 8. reap orphaned service processes --------------------------------------
 # Every `opencode` start spawns `opencode serve --service` detached, and it
 # outlives the TUI if that exits without running its finalizers. Measured on a

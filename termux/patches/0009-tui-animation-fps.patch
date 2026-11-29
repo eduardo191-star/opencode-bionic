@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Sat, 28 Nov 2026 20:12:26 -0600
+Subject: [PATCH] Make the TUI animation frame rate configurable and lower it
+ on Android.
+
+The animation clock was pinned at 60 fps for every animated element, which on a
+phone means continuous CPU and battery use for spinners and short transitions.
+A terminal cannot render faster than its own refresh, and for the TUI's brief
+transitions 30 fps is visually identical while halving the per-frame work.
+
+OPENCODE_TUI_FPS overrides the value (clamped 1-120, default 30).
+---
+ packages/tui/src/ui/animation.ts | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/packages/tui/src/ui/animation.ts b/packages/tui/src/ui/animation.ts
+index e8e352a..c601982 100644
+--- a/packages/tui/src/ui/animation.ts
++++ b/packages/tui/src/ui/animation.ts
+@@ -217,11 +217,22 @@ function clone<T extends AnimatableTarget>(target: T) {
+   ) as T
+ }
+ 
++// Animation frame rate. The clock used to run at a hard 60 fps, which on a
++// phone is constant CPU and battery for spinners and transitions that a
++// terminal cannot even draw faster than its own refresh. OPENCODE_TUI_FPS
++// overrides it; 30 is visually identical for the TUI's short transitions and
++// halves the work.
++const animationFps = (() => {
++  const raw = Number(process.env.OPENCODE_TUI_FPS ?? "30")
++  if (!Number.isFinite(raw)) return 30
++  return Math.min(120, Math.max(1, Math.round(raw)))
++})()
++
+ function schedule(renderer: CliRenderer, task: AnimationTask) {
+   const clock = clocks.get(renderer)
+   if (clock) return void clock.tasks.add(task)
+   const tasks = new Set([task])
+-  const stop = renderer.onAnimationTick(60, (_deltaTime, _ticks, now) => {
++  const stop = renderer.onAnimationTick(animationFps, (_deltaTime, _ticks, now) => {
+     for (const task of tasks) if (!task(now)) unschedule(renderer, task)
+   })
+   clocks.set(renderer, { tasks, stop })
