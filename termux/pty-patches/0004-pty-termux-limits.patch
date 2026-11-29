@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Sat, 28 Nov 2026 19:49:08 -0600
+Subject: [PATCH] Right-size the daemon buffers and batch timer for Termux.
+
+Replay capacity, the subscriber queue and the output batch delay were tuned for
+a desktop and are paid per open terminal. On a phone this is resident memory
+per PTY plus CPU wakeups while a build streams output.
+
+- REPLAY_CAPACITY 2 MiB -> 512 KiB: still several thousand lines of scrollback.
+- SUBSCRIBER_QUEUE_CAPACITY 1024 -> 256: a full queue now means backpressure,
+  which is the intended behaviour, instead of buffering megabytes.
+- OUTPUT_BATCH_DELAY 1 ms -> 4 ms: imperceptible when typing, and it cuts the
+  number of batching wakeups by roughly four while output streams.
+---
+ src/service.rs | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/src/service.rs b/src/service.rs
+index 6c1a34b..3ae010e 100644
+--- a/src/service.rs
++++ b/src/service.rs
+@@ -25,12 +25,19 @@ mod windows;
+ 
+ const DEFAULT_COLS: u16 = 100;
+ const DEFAULT_ROWS: u16 = 30;
+-const REPLAY_CAPACITY: usize = 2 * 1024 * 1024;
++// Termux: these were sized for a desktop and are paid per open terminal.
++// 2 MiB of replay plus a 1024-slot subscriber queue per attachment is a lot of
++// resident memory on a phone, and the 1 ms batch timer turns a compiling
++// process into hundreds of wakeups per second. 512 KiB still holds the
++// scrollback a terminal app shows (a few thousand lines), 4 ms is below what
++// anyone notices while typing, and 256 slots is a queue that should never fill
++// in normal use — if it does, blocking is the correct signal, not megabytes.
++const REPLAY_CAPACITY: usize = 512 * 1024;
+ const ACTOR_QUEUE_CAPACITY: usize = 128;
+ const WRITER_QUEUE_CAPACITY: usize = 128;
+-const SUBSCRIBER_QUEUE_CAPACITY: usize = 1024;
++const SUBSCRIBER_QUEUE_CAPACITY: usize = 256;
+ const OUTPUT_BATCH_BYTES: usize = 8 * 1024;
+-const OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(1);
++const OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(4);
+ const MAX_INPUT_BYTES: usize = 1024 * 1024;
+ const MAX_ROWS_BYTES: usize = 1024 * 1024;
+ 
