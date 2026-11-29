@@ -374,6 +374,10 @@ darwin_sdk_dir=
 EOF
 echo "→ zig libc file:"
 sed 's/^/   /' "$LIBC_FILE"
+# build.rs turns this into `zig build --libc <file>`, which is what gives the
+# *target* compilation the Bionic crt objects and libc/libm/libdl. It is safe
+# now that posix.zig above sends fanotify through raw syscalls on Android.
+export OPENCODE_ZIG_LIBC="$LIBC_FILE"
 # ZIG_LIBC is the compiler's own lookup, used for every target compilation and
 # inherited by the nested `zig` processes ghostty spawns (which would not see a
 # flag passed on our command line). Verified locally with zig 0.16.0:
