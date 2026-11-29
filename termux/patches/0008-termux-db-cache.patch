@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Sat, 28 Nov 2026 20:04:31 -0600
+Subject: [PATCH] Shrink the SQLite page cache on Termux.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Measured on the device: opencode.db is 92 MB and opencode-stable.db 117 MB
+(76 MB of that is session_part), and cache_size was -64000 — 64 MiB of page
+cache for every connection a process opens. Android competes for that memory
+with the rest of the system, and it is what pushes a phone into swap while
+several opencode processes are alive.
+
+8 MiB covers the hot projections (session_part dominates reads) with room to
+spare. OPENCODE_SQLITE_CACHE_KIB overrides it for tuning.
+---
+ packages/core/src/database/database.ts | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/packages/core/src/database/database.ts b/packages/core/src/database/database.ts
+index f74d318..a0a0a94 100644
+--- a/packages/core/src/database/database.ts
++++ b/packages/core/src/database/database.ts
+@@ -44,7 +44,14 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentia
+         yield* db.run("PRAGMA journal_mode = WAL")
+         yield* db.run("PRAGMA synchronous = NORMAL")
+         yield* db.run("PRAGMA busy_timeout = 5000")
+-        yield* db.run("PRAGMA cache_size = -64000")
++        // cache_size is per connection and measured in KiB when negative.
++        // -64000 means 64 MiB for every connection a process opens, which on
++        // Android competes with the rest of the system for RAM and is what
++        // pushes a phone into swap. 8 MiB still covers the hot pages of the
++        // projections (session_part dominates reads) while leaving headroom.
++        // Override with OPENCODE_SQLITE_CACHE_KIB for tuning.
++        const cacheKib = Number(process.env.OPENCODE_SQLITE_CACHE_KIB ?? "8192")
++        yield* db.run(`PRAGMA cache_size = -${Number.isFinite(cacheKib) && cacheKib > 0 ? cacheKib : 8192}`)
+       }
+       // Durable Object SQLite always enforces foreign keys and rejects the pragma.
+       if (supportsForeignKeyToggle && !durableObject) yield* db.run("PRAGMA foreign_keys = ON")

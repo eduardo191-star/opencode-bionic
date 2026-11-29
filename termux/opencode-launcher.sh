@@ -122,8 +122,7 @@ if [ "${OPENCODE_REAP_ORPHANS:-0}" = "1" ]; then
   reap_orphan_services
 fi
 
-# --- 9. prune stale PTY runtime directories ----------------------------------
-# A daemon that spoke an older protocol left its `<root>/<uuid>` directory
+# --- 9. prune stale PTY runtime directories ----------------------------------# A daemon that spoke an older protocol left its `<root>/<uuid>` directory
 # behind, and the client retries in a fresh one instead of cleaning up. Those
 # directories pin a socket path and a service.json per failed attempt.
 prune_pty_runtime() {
@@ -150,5 +149,31 @@ prune_pty_runtime() {
   fi
 }
 prune_pty_runtime
+
+# --- 10. keep the log and the databases from growing without bound -----------
+# Measured on a device after one day: opencode.log 15 MB (never rotated) and
+# the two SQLite files at 209 MB combined, of which 76 MB was session_part.
+# Neither is a leak, but on a phone this space is scarce and Android has no
+# periodictrim of it.
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}/opencode"
+
+# Rotate the log once it passes 5 MB, keeping a single previous copy.
+log_file="$data_dir/log/opencode.log"
+if [ -f "$log_file" ]; then
+  size=$(wc -c < "$log_file" 2>/dev/null || echo 0)
+  if [ "${size:-0}" -gt 5242880 ]; then
+    mv -f "$log_file" "$log_file.1" 2>/dev/null || true
+  fi
+fi
+
+# VACUUM only runs on request: it rewrites the whole file, so it is slow and
+# needs free space equal to the database size.
+if [ "${OPENCODE_TERMUX_VACUUM:-0}" = "1" ] && command -v sqlite3 >/dev/null 2>&1; then
+  for db in "$data_dir"/*.db; do
+    [ -f "$db" ] || continue
+    echo "opencode: compacting $(basename "$db")" >&2
+    sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE); VACUUM;" 2>/dev/null || true
+  done
+fi
 
 exec "$OC_HOME/opencode" "$@"

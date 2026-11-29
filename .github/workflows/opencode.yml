@@ -43,6 +43,10 @@ on:
         description: "Report the plan, build nothing, commit nothing"
         type: boolean
         default: false
+      replace:
+        description: "Replace an existing stable release with this build (rebuild after a fix)"
+        type: boolean
+        default: false
 
 concurrency:
   group: opencode
@@ -322,12 +326,21 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.version.outputs.tag }}
+          REPLACE: ${{ inputs.replace }}
         run: |
           set -eu
           if gh release view "$TAG" >/dev/null 2>&1; then
-            if [ "$CHANNEL" = "stable" ]; then
-              echo "error: stable release $TAG already exists." >&2; exit 1
+            if [ "${REPLACE:-false}" = "true" ]; then
+              # Rebuilding after a fix: the existing assets were produced by
+              # the previous kit and must not survive next to the new ones.
+              echo "→ replacing existing release $TAG (replace=true)"
+              gh release delete "$TAG" --cleanup-tag --yes
+            elif [ "$CHANNEL" = "stable" ]; then
+              echo "error: stable release $TAG already exists (pass replace=true to rebuild it)." >&2
+              exit 1
             fi
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1 && [ "$CHANNEL" != "stable" ]; then
             echo "replacing existing rolling release $TAG"
             gh release delete "$TAG" --cleanup-tag --yes
           fi
