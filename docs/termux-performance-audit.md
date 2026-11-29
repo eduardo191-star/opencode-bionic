@@ -231,3 +231,44 @@ opencode que entran en `termux/patches/` y requieren re-verificar contra
 - **GPU en la TUI**: no aplica arquitectónicamente.
 - **Swap a 967 MB**: eso es presión de memoria por las instancias acumuladas,
   no por el daemon.
+
+---
+
+## 7. Medición de memoria (la que sí mueve la aguja)
+
+Pico de RSS de un `opencode run` real, medido con el árbol de procesos:
+
+| Configuración | Pico | Δ |
+|---|---|---|
+| Línea base | 139 MB | — |
+| `BUN_JSC_forceRAMSize=512` | 128 MB | −8 % |
+| `BUN_JSC_forceRAMSize=256` | 124 MB | −11 % |
+| `BUN_JSC_useJIT=false` | 103 MB | **−26 %** |
+
+Tiempo de arranque con y sin JIT: 5.4–6.4 s en ambas direcciones, dentro del
+ruido. Implementado en `termux/opencode-launcher.sh`:
+
+- por defecto `BUN_JSC_forceRAMSize=512`;
+- `OPENCODE_TERMUX_LOW_RAM=1` activa el modo máximo (256 + sin JIT).
+
+Medido con el launcher ya instalado: 115 MB por defecto y 100 MB en modo
+low-RAM (el modo low-RAM también tarda más en completar la prueba, de ahí que
+solo sea opt-in).
+
+## 8. Errores reales encontrados en los logs
+
+Del log de 15 MB, sin un solo crash ni panic:
+
+| Conteo | Mensaje | Causa |
+|---|---|---|
+| 10391 | `Starting opencode-pty in a fresh runtime directory` | daemon protocol 7 obsoleto (ya eliminado) |
+| 8050 | `process daemon unavailable` | el mismo daemon viejo |
+| 824 | `failed to watch directory` | **bug real**: la caminata de ancestros no termina |
+| 199 | `watcher backend not supported` | esperado en Android |
+| 148 | `update check failed` | timeout de red, benigno |
+| 14 | `Failed to drain Session` | modelo no disponible (config, no código) |
+| 13 | `Failed to fetch models.dev` | timeout de 10 s, red móvil |
+| 5 | `unhandled rejection` | ECONNRESET, transitorio |
+
+El único con arreglo de código es el de los 824 watchers: parche 0007.
+Los demás son consecuencia del daemon viejo o de la red del dispositivo.

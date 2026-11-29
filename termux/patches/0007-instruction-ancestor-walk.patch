@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Sat, 28 Nov 2026 20:00:33 -0600
+Subject: [PATCH] Stop the instruction ancestor walk at the filesystem root.
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+ancestorDirectories() only stopped when it reached `stop`. When the location is
+not beneath `stop` — a CWD in $HOME while the project root sits above it,
+another mount, or simply a stop path that never appears in the chain —
+dirname() returns the root forever and the recursion never terminates:
+
+  /data/user/0/... -> /data/user/0 -> /data/user -> /data -> / -> / -> ...
+
+Beyond the unbounded recursion, every level subscribes a watcher for AGENTS.md
+in an ancestor the Android sandbox cannot read, which is where the repeated
+EACCES "failed to watch directory" errors on /data, /data/user, /data/user/0
+and / came from.
+
+Stop when dirname() no longer changes anything: that is the filesystem root,
+and nothing above it can contain the stop directory.
+---
+ packages/core/src/config/plugin/instruction.ts | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/packages/core/src/config/plugin/instruction.ts b/packages/core/src/config/plugin/instruction.ts
+index a8f7f14..a184c17 100644
+--- a/packages/core/src/config/plugin/instruction.ts
++++ b/packages/core/src/config/plugin/instruction.ts
+@@ -251,8 +251,17 @@ export const Plugin = define({
+ // letter can differ only in case (`c:\repo` vs `C:\repo`). Compare the way FSUtil.contains
+ // admitted `start` beneath `stop`, or the walk passes `stop` and recurses at the drive root.
+ function ancestorDirectories(start: string, stop: string): string[] {
+-  if (sameDirectory(start, stop)) return [start]
+-  return [start, ...ancestorDirectories(dirname(start), stop)]
++  // The walk must terminate even when `stop` is not an ancestor of `start`
++  // (location outside the project root, another mount, or `stop` on a
++  // different branch of the tree). Without this base case dirname() keeps
++  // returning the filesystem root, so the recursion never ends and every
++  // level adds a watcher for an ancestor the sandbox cannot watch:
++  //   /data/user/0/... -> /data/user/0 -> /data/user -> /data -> / -> / -> ...
++  // which surfaced as thousands of
++  //   EACCES: permission denied, watch '/data/user/0'
++  const here = dirname(start)
++  if (sameDirectory(start, stop) || sameDirectory(start, here)) return [start]
++  return [start, ...ancestorDirectories(here, stop)]
+ }
+ 
+ function isUrl(source: string) {
