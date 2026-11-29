@@ -259,7 +259,7 @@ expect_marker() { # file pattern minimum
   fi
 }
 expect_marker build.rs 'aarch64-linux-android' 1
-expect_marker build.rs 'aarch64-linux-android.24' 1
+expect_marker build.rs 'OPENCODE_ZIG_API' 2
 expect_marker src/daemon/unix.rs 'socket_default_base' 1
 expect_marker src/service.rs 'apply_platform_env' 1
 expect_marker src/service.rs 'target_os = "android"' 1
