@@ -424,7 +424,23 @@ jobs:
           set -eux
           OUT_HOST="$(cd "$GITHUB_WORKSPACE/../out" && pwd)"
           mkdir -p "$GITHUB_WORKSPACE/dist"
-          bash termux/ci/package-deb.sh "$OUT_HOST/opencode" "$VERSION" "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/libicu78-libs"
+          # 5th arg is the PTY daemon: it lives in dist/, not next to the
+          # opencode binary, so pass it explicitly (v2.4.2 shipped without it).
+          PTYD=""
+          if [ -f "$GITHUB_WORKSPACE/dist/opencode-pty" ]; then
+            PTYD="$GITHUB_WORKSPACE/dist/opencode-pty"
+          fi
+          bash termux/ci/package-deb.sh "$OUT_HOST/opencode" "$VERSION" \
+            "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/libicu78-libs" "$PTYD"
+          # Refuse to publish a .deb without the daemon: it is the whole point
+          # of the fork, and the failure is silent (opencode just falls back to
+          # slow spawn-per-command shells).
+          if [ -n "$PTYD" ]; then
+            dpkg-deb --fsys-tarfile "$GITHUB_WORKSPACE/dist/opencode_${VERSION}_aarch64.deb" \
+              | tar -t | grep -q 'lib/opencode/bin/opencode-pty' \
+              || { echo "error: .deb is missing lib/opencode/bin/opencode-pty" >&2; exit 1; }
+            echo "→ verified: .deb contains the pty daemon"
+          fi
           cp "$OUT_HOST/opencode" "$GITHUB_WORKSPACE/dist/opencode"
           ( cd "$GITHUB_WORKSPACE/dist" && sha256sum opencode "opencode_${VERSION}_aarch64.deb" > SHA256SUMS )
 
