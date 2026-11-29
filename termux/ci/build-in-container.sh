@@ -40,9 +40,9 @@ id || true
 echo "HOME=$HOME PREFIX=${PREFIX:-unset}"
 echo "OPENCODE_VERSION=$OPENCODE_VERSION OPENCODE_CHANNEL=$OPENCODE_CHANNEL"
 echo "OPENCODE_UPSTREAM_REF=${OPENCODE_UPSTREAM_REF:-<none, using tag>}"
-mount | grep -E "workspace|overlay|out" || true
-(touch /workspace/.write_test && rm -f /workspace/.write_test && echo "workspace: WRITABLE") \
-  || echo "workspace: READ-ONLY for this user"
+# `mount` is not part of the termux-docker image, and /workspace is expected to
+# be read-only for the container user, so neither is worth reporting as an
+# error. Only /out has to be writable; the build writes there.
 (touch /out/.write_test && rm -f /out/.write_test && echo "/out: WRITABLE") \
   || { echo "/out: NOT WRITABLE — abort"; exit 1; }
 echo "==========="
