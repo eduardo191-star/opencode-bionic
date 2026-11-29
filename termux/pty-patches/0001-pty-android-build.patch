@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: b <b@b>
-Date: Sat, 28 Nov 2026 18:10:22 -0600
+Date: Sat, 28 Nov 2026 18:20:40 -0600
 Subject: [PATCH] Teach build.rs about Android targets.
 
 The Ghostty target map had no Android entries, so a Bionic build aborted
@@ -9,17 +9,19 @@ supports these triples natively; mapping them lets termux-docker produce the
 daemon without a glibc or musl wheel.
 
 Bionic also has no libc installation for zig to detect, so CI generates a
-libc paths file and passes it as --libc (for the target link) and ZIG_LIBC
-(for the nested zig processes ghostty spawns).
+libc paths file, passes it as --libc (for the target link) and ZIG_LIBC (for
+the nested zig processes ghostty spawns). Zig does not derive linker search
+paths from that file, so its directory is also added with -L; otherwise the
+link dies with 'ld.lld: unable to find library -lm/-lc/-ldl'.
 ---
- build.rs | 54 +++++++++++++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 53 insertions(+), 1 deletion(-)
+ build.rs | 63 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 62 insertions(+), 1 deletion(-)
 
 diff --git a/build.rs b/build.rs
-index 1dbf842..4d4673a 100644
+index 1dbf842..0e9e17c 100644
 --- a/build.rs
 +++ b/build.rs
-@@ -104,7 +104,59 @@ fn main() {
+@@ -104,7 +104,68 @@ fn main() {
      }
      build.arg("--prefix").arg(&install);
      build.arg("--cache-dir").arg(out.join("zig-cache"));
@@ -55,6 +57,15 @@ index 1dbf842..4d4673a 100644
 +    if let Ok(libc_file) = env::var("OPENCODE_ZIG_LIBC") {
 +        if !libc_file.is_empty() {
 +            build.arg("--libc").arg(&libc_file);
++            // The libc paths file only supplies headers, crt objects and the
++            // C compiler. It does NOT tell the linker where libc.so, libm.so
++            // and libdl.so live, so `-lc/-lm/-ldl` failed with
++            //   error: ld.lld: unable to find library -lm
++            // The directory holding libc.txt also holds those .so files
++            // (the container stages them together), so add it as a -L path.
++            if let Some(lib_dir) = PathBuf::from(&libc_file).parent() {
++                build.arg("-L").arg(lib_dir);
++            }
 +        }
 +    }
 +    // Android builds always need an explicit triple with the API level, native
