@@ -29,6 +29,12 @@ OUTDIR="${3:-}"
 # Optional 4th arg: dir with ICU 78 Bionic libs (from ci/build-icu78.sh) to
 # embed under lib/opencode/lib — the install then carries its own ICU runtime.
 LIBS_DIR="${4:-}"
+# Optional 5th arg: the opencode-pty daemon to embed under
+# lib/opencode/bin. Passing it explicitly matters: the daemon is built and
+# downloaded into dist/, not next to the opencode binary, so searching
+# `dirname $BIN` silently found nothing and released a .deb without the
+# daemon (v2.4.2 shipped that way).
+PTYD_EXPLICIT="${5:-}"
 [ -z "$BIN" ] || [ -z "$VERSION" ] || [ -z "$OUTDIR" ] && usage
 [ -f "$BIN" ] || { echo "error: $BIN not found" >&2; exit 1; }
 command -v dpkg-deb >/dev/null || { echo "error: dpkg-deb not on PATH" >&2; exit 1; }
@@ -79,12 +85,20 @@ fi
 # Ship the pty daemon binary where the launcher's PATH prepends to: older
 # builds resolve it from $PATH and log "Executable not found in $PATH:
 # opencode-pty", falling back to slow spawn-per-command shells.
-PTYD_SRC="$(find "$(dirname "$BIN")" -name 'opencode-pty*' -type f 2>/dev/null | head -1 || true)"
-if [ -n "$PTYD_SRC" ]; then
+#
+# Prefer the explicit path; fall back to a search next to the binary for
+# callers that still rely on the old layout.
+PTYD_SRC="$PTYD_EXPLICIT"
+if [ -z "$PTYD_SRC" ] || [ ! -f "$PTYD_SRC" ]; then
+  PTYD_SRC="$(find "$(dirname "$BIN")" -name 'opencode-pty*' -type f 2>/dev/null | head -1 || true)"
+fi
+if [ -n "$PTYD_SRC" ] && [ -f "$PTYD_SRC" ]; then
   mkdir -p "$STAGE/$INSTALL_PREFIX/lib/opencode/bin"
   cp "$PTYD_SRC" "$STAGE/$INSTALL_PREFIX/lib/opencode/bin/opencode-pty"
   chmod 0755 "$STAGE/$INSTALL_PREFIX/lib/opencode/bin/opencode-pty"
-  echo "→ embedded pty daemon: $(basename "$PTYD_SRC")"
+  echo "→ embedded pty daemon: $PTYD_SRC"
+else
+  echo "warning: no opencode-pty daemon to embed; the install will rely on PATH" >&2
 fi
 
 # Installed-Size is in KiB, rounded up. dpkg uses this only for UX; be
