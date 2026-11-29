@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: b <b@b>
-Date: Sat, 28 Nov 2026 18:20:40 -0600
+Date: Sat, 28 Nov 2026 18:27:18 -0600
 Subject: [PATCH] Teach build.rs about Android targets.
 
 The Ghostty target map had no Android entries, so a Bionic build aborted
@@ -9,19 +9,20 @@ supports these triples natively; mapping them lets termux-docker produce the
 daemon without a glibc or musl wheel.
 
 Bionic also has no libc installation for zig to detect, so CI generates a
-libc paths file, passes it as --libc (for the target link) and ZIG_LIBC (for
-the nested zig processes ghostty spawns). Zig does not derive linker search
-paths from that file, so its directory is also added with -L; otherwise the
-link dies with 'ld.lld: unable to find library -lm/-lc/-ldl'.
+libc paths file and passes it as --libc (for the target link) and ZIG_LIBC
+(for the nested zig processes ghostty spawns). The paths file carries no
+linker search path, so its directory is also passed via --search-prefix,
+which zig expands to -L <prefix>/lib; a bare -L on the zig build command
+line is not parsed and was dropped, leaving -lm/-lc/-ldl unresolved.
 ---
- build.rs | 63 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 62 insertions(+), 1 deletion(-)
+ build.rs | 66 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 65 insertions(+), 1 deletion(-)
 
 diff --git a/build.rs b/build.rs
-index 1dbf842..0e9e17c 100644
+index 1dbf842..ca3646c 100644
 --- a/build.rs
 +++ b/build.rs
-@@ -104,7 +104,68 @@ fn main() {
+@@ -104,7 +104,71 @@ fn main() {
      }
      build.arg("--prefix").arg(&install);
      build.arg("--cache-dir").arg(out.join("zig-cache"));
@@ -59,12 +60,15 @@ index 1dbf842..0e9e17c 100644
 +            build.arg("--libc").arg(&libc_file);
 +            // The libc paths file only supplies headers, crt objects and the
 +            // C compiler. It does NOT tell the linker where libc.so, libm.so
-+            // and libdl.so live, so `-lc/-lm/-ldl` failed with
++            // and libdl.so live, so the link failed with
 +            //   error: ld.lld: unable to find library -lm
-+            // The directory holding libc.txt also holds those .so files
-+            // (the container stages them together), so add it as a -L path.
-+            if let Some(lib_dir) = PathBuf::from(&libc_file).parent() {
-+                build.arg("-L").arg(lib_dir);
++            // A bare `-L <dir>` is not an option `zig build` parses; the build
++            // runner accepts `--search-prefix <prefix>` and expands it to
++            // `-L <prefix>/lib` plus `-I <prefix>/include`. The container puts
++            // libc.so/libm.so/libdl.so/liblog.so in `lib/` next to libc.txt,
++            // so the file's own directory is the prefix.
++            if let Some(prefix) = PathBuf::from(&libc_file).parent() {
++                build.arg("--search-prefix").arg(prefix);
 +            }
 +        }
 +    }

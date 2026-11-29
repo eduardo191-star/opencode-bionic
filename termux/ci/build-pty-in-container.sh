@@ -346,13 +346,19 @@ fi
 AOSP_LIB="$PREFIX/opt/aosp/lib64"
 STAGING="$PWD/zig-bionic-libc"
 rm -rf "$STAGING"
-mkdir -p "$STAGING"
+# Zig only understands a library search path through `--search-prefix <prefix>`,
+# which it expands to `-L <prefix>/lib` and `-I <prefix>/include`. A bare `-L`
+# on the `zig build` command line is not parsed by the build runner and is
+# silently dropped, which is why -lc/-lm/-ldl kept failing. Keep the crt
+# objects and libc.txt at $STAGING (that is what crt_dir points at) and place
+# a `lib/` subdirectory there with the shared objects for the linker.
+mkdir -p "$STAGING/lib"
 for crt in "$PREFIX"/lib/crt*.o; do
   cp "$crt" "$STAGING/"
 done
 for lib in libc libm libdl liblog; do
   if [ -f "$AOSP_LIB/$lib.so" ]; then
-    cp "$AOSP_LIB/$lib.so" "$STAGING/"
+    cp "$AOSP_LIB/$lib.so" "$STAGING/lib/"
   else
     echo "error: missing $AOSP_LIB/$lib.so (aosp-libs not installed?)" >&2
     exit 1
