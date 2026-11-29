@@ -1,28 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: b <b@b>
-Date: Sat, 28 Nov 2026 18:27:18 -0600
+Date: Sat, 28 Nov 2026 18:41:17 -0600
 Subject: [PATCH] Teach build.rs about Android targets.
 
 The Ghostty target map had no Android entries, so a Bionic build aborted
 immediately with 'unsupported Ghostty target: aarch64-linux-android'. Zig
-supports these triples natively; mapping them lets termux-docker produce the
-daemon without a glibc or musl wheel.
+supports these triples natively; mapping them lets CI produce the daemon
+without a glibc or musl wheel.
 
 Bionic also has no libc installation for zig to detect, so CI generates a
 libc paths file and passes it as --libc (for the target link) and ZIG_LIBC
-(for the nested zig processes ghostty spawns). The paths file carries no
-linker search path, so its directory is also passed via --search-prefix,
-which zig expands to -L <prefix>/lib; a bare -L on the zig build command
-line is not parsed and was dropped, leaving -lm/-lc/-ldl unresolved.
+(for the nested zig processes ghostty spawns). The API level is taken from
+OPENCODE_ZIG_API (default 24) so the same patch works for the termux-docker
+build and for an NDK cross-build.
 ---
- build.rs | 66 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
- 1 file changed, 65 insertions(+), 1 deletion(-)
+ build.rs | 75 +++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 74 insertions(+), 1 deletion(-)
 
 diff --git a/build.rs b/build.rs
-index 1dbf842..ca3646c 100644
+index 1dbf842..6a9c1e5 100644
 --- a/build.rs
 +++ b/build.rs
-@@ -104,7 +104,71 @@ fn main() {
+@@ -104,7 +104,80 @@ fn main() {
      }
      build.arg("--prefix").arg(&install);
      build.arg("--cache-dir").arg(out.join("zig-cache"));
@@ -55,6 +54,7 @@ index 1dbf842..ca3646c 100644
 +    // ZIG_LIBC for the nested zig processes ghostty spawns.
 +    println!("cargo:rerun-if-env-changed=OPENCODE_ZIG_LIBC");
 +    println!("cargo:rerun-if-env-changed=ZIG_LIBC");
++    println!("cargo:rerun-if-env-changed=OPENCODE_ZIG_API");
 +    if let Ok(libc_file) = env::var("OPENCODE_ZIG_LIBC") {
 +        if !libc_file.is_empty() {
 +            build.arg("--libc").arg(&libc_file);
@@ -82,11 +82,19 @@ index 1dbf842..ca3646c 100644
 +    // differently. With the explicit `aarch64-linux-android.24` target AND the
 +    // libc paths file supplied via OPENCODE_ZIG_LIBC (see the container
 +    // script), linking succeeds — verified locally with zig 0.16.0.
++    // The API level comes from OPENCODE_ZIG_API so the same patch serves both
++    // the termux-docker build (24, matching old Termux devices) and an NDK
++    // cross-build, which can pick any level the installed NDK supports.
++    // Defaulting to 24 keeps the historical behaviour.
++    let android_api = env::var("OPENCODE_ZIG_API")
++        .ok()
++        .filter(|s| !s.is_empty())
++        .unwrap_or_else(|| "24".to_string());
 +    let android_zig_target = match target.as_str() {
-+        "aarch64-linux-android" => Some("aarch64-linux-android.24"),
-+        "armv7-linux-androideabi" => Some("arm-linux-androideabi.24"),
-+        "x86_64-linux-android" => Some("x86_64-linux-android.24"),
-+        "i686-linux-android" => Some("x86-linux-android.24"),
++        "aarch64-linux-android" => Some(format!("aarch64-linux-android.{android_api}")),
++        "armv7-linux-androideabi" => Some(format!("arm-linux-androideabi.{android_api}")),
++        "x86_64-linux-android" => Some(format!("x86_64-linux-android.{android_api}")),
++        "i686-linux-android" => Some(format!("x86-linux-android.{android_api}")),
 +        _ => None,
 +    };
 +    if let Some(zig_target) = android_zig_target {

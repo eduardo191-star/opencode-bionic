@@ -338,41 +338,42 @@ jobs:
       - name: Confirm versions match
         run: bun termux/ci/versions.ts check
 
-      - name: Build PTY daemon (Bionic, native)
-        # The official @opencode/pty wheels cannot serve Termux: the gnu wheel
-        # links glibc and the musl wheel hardcodes its socket under /tmp, which
-        # the Android sandbox cannot write. Compile it in termux-docker with
-        # termux/pty-patches applied (socket root, shell, child env, /proc).
-        # This runs before the opencode build so build-in-container.sh can embed
-        # this exact binary instead of resolving an older npm release.
+      - name: Fetch PTY daemon artifact
+        # The daemon is built by the separate `pty` workflow (Android NDK on an
+        # x86_64 runner) and consumed here from the latest successful run, so
+        # this job never has to link Bionic itself. The official @opencode/pty
+        # wheels cannot serve Termux: the gnu wheel links glibc and the musl
+        # wheel hardcodes its socket under /tmp, which the sandbox cannot write.
         #
-        # Only 2.x carries packages/process-daemon; skip the build when the
-        # upstream tree has no such crate.
+        # fetch-pty-artifact.sh falls back to the pinned npm/release asset in
+        # versions.json when no artifact is available, so a fresh fork or a
+        # purged history still builds.
         id: pty
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           OPENCODE_VERSION: ${{ steps.version.outputs.version }}
           OPENCODE_UPSTREAM_REF: ${{ steps.version.outputs.ref }}
         run: |
           set -euxo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          # Only 2.x carries packages/process-daemon.
           REF="$OPENCODE_UPSTREAM_REF"
           if [ -z "$REF" ]; then REF="v$OPENCODE_VERSION"; fi
-          # --ipv4 and retries: IPv6 is unroutable on many Termux/runner setups
-          # and a single DNS hiccup should not be read as "no such crate".
           code="$(curl -sS --ipv4 --retry 3 --retry-all-errors --max-time 60 \
             -o /dev/null -w '%{http_code}' \
             "https://raw.githubusercontent.com/$UPSTREAM/$REF/packages/process-daemon/Cargo.toml")"
           if [ "$code" != "200" ]; then
-            echo "→ no packages/process-daemon at $REF (HTTP $code); skipping PTY build"
+            echo "→ no packages/process-daemon at $REF (HTTP $code); no PTY artifact"
             echo "built=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          OUT_HOST="$(bash termux/ci/build-pty-on-runner.sh | tail -n1)"
-          mkdir -p "$GITHUB_WORKSPACE/dist"
-          cp "$OUT_HOST/opencode-pty" "$GITHUB_WORKSPACE/dist/opencode-pty"
-          cp "$OUT_HOST/opencode-pty.sha256" "$GITHUB_WORKSPACE/dist/opencode-pty.sha256"
-          cp "$OUT_HOST/pty-version.txt" "$GITHUB_WORKSPACE/dist/pty-version.txt"
-          echo "built=true" >> "$GITHUB_OUTPUT"
-          ls -la "$GITHUB_WORKSPACE/dist/opencode-pty"
+          if bash termux/ci/fetch-pty-artifact.sh "$GITHUB_WORKSPACE/dist"; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+            ls -la "$GITHUB_WORKSPACE/dist/opencode-pty"
+          else
+            echo "→ no PTY artifact available; the .deb will use the pinned asset"
+            echo "built=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Build inside termux-docker
         env:
@@ -497,38 +498,6 @@ jobs:
             --title "$TITLE" \
             --notes-file "$NOTES" \
             $ASSETS
-
-      - name: Publish PTY daemon to npm
-        # Ships the natively built Bionic daemon so `npm i` can provide a
-        # working opencode-pty on Termux without compiling or downloading a
-        # glibc/musl wheel that cannot run there.
-        if: ${{ matrix.leg.draft != true && github.event.inputs.dry_run != 'true' }}
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          set -eux
-          PTY_VERSION="$(cat dist/pty-version.txt)"
-
-          # Refuse to republish an existing version: npm rejects it anyway, and
-          # an identical tag would silently keep serving the old binary.
-          if npm view "@eduardo191labs/opencode-pty@$PTY_VERSION" version \
-               --registry=https://registry.npmjs.org/ >/dev/null 2>&1; then
-            echo "→ @eduardo191labs/opencode-pty@$PTY_VERSION already published; skipping"
-            exit 0
-          fi
-
-          PKG="$RUNNER_TEMP/pty-npm"
-          rm -rf "$PKG"
-          bash termux/ci/pack-pty-npm.sh \
-            "$GITHUB_WORKSPACE/dist/opencode-pty" "$PTY_VERSION" "$PKG"
-
-          cat > "$PKG/.npmrc" <<'EOF'
-          registry=https://registry.npmjs.org/
-          //registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}
-          EOF
-          sed -i 's/^ *//' "$PKG/.npmrc"
-
-          ( cd "$PKG" && npm publish --access public --registry=https://registry.npmjs.org/ )
 
       - name: Chain package-repo sync
         if: ${{ matrix.leg.draft != true && github.event.inputs.dry_run != 'true' }}
