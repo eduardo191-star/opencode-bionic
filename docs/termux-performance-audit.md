@@ -467,3 +467,30 @@ desbordaban al hacer zoom (fuente grande = menos columnas/filas):
 El touch no necesita parche: opentui activa la captura de ratón por defecto
 (`mouse: true`) y Termux traduce toques y arrastres a eventos de ratón, así
 que tap-para-click, scroll y redimensionado de paneles ya funcionan.
+
+### TUI: color y profundidad de color
+
+Termux responde `OSC 10`/`OSC 11` (encuesta de color de fondo), así que el tema
+`system` puede generarse desde la paleta real del terminal. Dos detalles hacían
+que se rompiera en casos límite:
+
+- `theme/system.ts` hacía `RGBA.fromHex(colors.defaultBackground ?? palette[0])`
+  sin tercer respaldo. Si el cliente no contesta la encuesta (GNU screen, iSH,
+  un SSH que filtra respuestas), el índice era `undefined` y el tema fallaba.
+- La escala de grises dividía por la luminancia del fondo: con negro puro
+  (`luminance = 0`) el cociente era `NaN` y `RGBA.fromInts(NaN…)` generaba
+  colores inválidos. Con el modo forzado en contra del fondo, el texto atenuado
+  quedaba invisible (gris 200 sobre blanco, gris 60 sobre negro).
+
+`0018-system-theme-contrast.patch` añade un fondo/blanco de respaldo, trata
+negro y blanco puros como rampas absolutas y mantiene el texto atenuado legible
+en ambos extremos.
+
+La profundidad de color la decide opentui leyendo `TERM` y `COLORTERM`: con
+`TERM=*-256color` y sin `COLORTERM` baja a 256 colores. Termux normalmente
+exporta `COLORTERM=truecolor`, pero Termux:Widget, `env -i` y los servicios
+detachados no, así que el launcher ahora lo define (salvo dentro de
+`screen`/`tmux`, donde manda el terminal exterior).
+
+La salida sincronizada (DECSET 2026) ya la emite opentui y Termux la soporta en
+0.118; no requiere parche.

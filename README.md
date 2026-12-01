@@ -242,6 +242,21 @@ mouse capture by default (`mouse: true`), which is what Termux translates taps
 and drags into, so tap-to-click, scrolling and pane resizing work without a
 keyboard.
 
+**Truecolor from minimal launchers.** opentui downsamples to 256 colours when
+`TERM` ends in `-256color` and `COLORTERM` is missing, so a session started by
+Termux:Widget, `env -i` or a detached service lost the theme's exact values.
+The launcher now exports `COLORTERM=truecolor` (and `TERM=xterm-256color` when
+it is entirely unset), skipping `screen`/`tmux`, where the outer terminal
+decides the depth.
+
+**The `system` theme survives odd backgrounds.** Generated from the terminal's
+own palette, it indexed `defaultBackground`/`palette[0]` and scaled grays by
+the background luminance. A terminal that answers only part of the OSC query
+or reports pure black/white produced invalid or invisible colours (0/0 is
+`NaN`, muted text vanished). The generator now falls back to black/white and
+clamps the gray ramp and muted text at the extremes, so `system` stays legible
+on any terminal.
+
 **IPv4-first DNS.** Bionic has no `/etc/resolv.conf`, and carriers often
 blackhole AAAA lookups. On Android the CLI sets `dns.setDefaultResultOrder
 ("ipv4first")` so a missing IPv6 route cannot stall a request.

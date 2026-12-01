@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Tue, 1 Dec 2026 17:30:14 -0600
+Subject: [PATCH] Keep the system theme readable on extreme terminal
+ backgrounds
+
+---
+ packages/tui/src/theme/system.ts | 28 +++++++++++++++++++++-------
+ 1 file changed, 21 insertions(+), 7 deletions(-)
+
+diff --git a/packages/tui/src/theme/system.ts b/packages/tui/src/theme/system.ts
+index 4c584b7..e091473 100644
+--- a/packages/tui/src/theme/system.ts
++++ b/packages/tui/src/theme/system.ts
+@@ -1,16 +1,22 @@
+ import { RGBA, type TerminalColors } from "@opentui/core"
+ import { ansiToRgba, tint } from "./color"
+ 
++// Not every terminal answers OSC 10/11 (GNU screen, iSH, CI logs), and the
++// palette callback can arrive with only a partial reply. The generated theme
++// must stay renderable in that case instead of indexing an empty palette.
++const FALLBACK_BACKGROUND = "#000000"
++const FALLBACK_FOREGROUND = "#ffffff"
++
+ export function terminalMode(colors: TerminalColors): "dark" | "light" | undefined {
+-  const bg = colors.defaultBackground
++  const bg = colors.defaultBackground ?? colors.palette[0]
+   if (!bg) return
+   const { r, g, b } = RGBA.fromHex(bg)
+   return 0.299 * r + 0.587 * g + 0.114 * b > 0.5 ? "light" : "dark"
+ }
+ 
+ export function generateSystem(colors: TerminalColors, mode: "dark" | "light") {
+-  const bg = RGBA.fromHex(colors.defaultBackground ?? colors.palette[0]!)
+-  const fg = RGBA.fromHex(colors.defaultForeground ?? colors.palette[7]!)
++  const bg = RGBA.fromHex(colors.defaultBackground ?? colors.palette[0] ?? FALLBACK_BACKGROUND)
++  const fg = RGBA.fromHex(colors.defaultForeground ?? colors.palette[7] ?? FALLBACK_FOREGROUND)
+   const transparent = RGBA.fromValues(bg.r, bg.g, bg.b, 0)
+   const isDark = mode === "dark"
+ 
+@@ -108,13 +114,16 @@ function generateGrayScale(bg: RGBA, isDark: boolean): Record<number, RGBA> {
+   for (let i = 1; i <= 12; i++) {
+     const factor = i / 12
+ 
+-    if (isDark && luminance < 10) {
++    // A near-black or near-white background has no usable range to scale from
++    // (0/0 is NaN and yields invalid colours), and a forced theme can disagree
++    // with the measured background. Ramp toward the readable end instead.
++    if (luminance < 10) {
+       const gray = Math.floor(factor * 0.4 * 255)
+       grays[i] = RGBA.fromInts(gray, gray, gray)
+       continue
+     }
+ 
+-    if (!isDark && luminance > 245) {
++    if (luminance > 245) {
+       const gray = Math.floor(255 - factor * 0.4 * 255)
+       grays[i] = RGBA.fromInts(gray, gray, gray)
+       continue
+@@ -134,11 +143,16 @@ function generateGrayScale(bg: RGBA, isDark: boolean): Record<number, RGBA> {
+ 
+ function generateMutedTextColor(bg: RGBA, isDark: boolean): RGBA {
+   const luminance = 0.299 * bg.r * 255 + 0.587 * bg.g * 255 + 0.114 * bg.b * 255
++  // An extreme background keeps the opposite text colour whatever mode was
++  // forced: muted text must stay readable on pure black and pure white.
++  if (luminance < 10) return RGBA.fromInts(180, 180, 180)
++  if (luminance > 245) return RGBA.fromInts(90, 90, 90)
++
+   if (isDark) {
+-    const gray = luminance < 10 ? 180 : Math.min(Math.floor(160 + luminance * 0.3), 200)
++    const gray = Math.min(Math.floor(160 + luminance * 0.3), 200)
+     return RGBA.fromInts(gray, gray, gray)
+   }
+ 
+-  const gray = luminance > 245 ? 75 : Math.max(Math.floor(100 - (255 - luminance) * 0.2), 60)
++  const gray = Math.max(Math.floor(100 - (255 - luminance) * 0.2), 60)
+   return RGBA.fromInts(gray, gray, gray)
+ }

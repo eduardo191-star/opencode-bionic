@@ -56,6 +56,25 @@ if [ -z "${SHELL:-}" ] || [ ! -x "${SHELL:-}" ]; then
   done
 fi
 
+# --- 1. colour depth --------------------------------------------------------
+# OpenTUI picks a colour depth from TERM/COLORTERM: a *-256color TERM with no
+# COLORTERM is downsampled to 256 colours, so the theme's exact values are
+# lost. Termux's terminal is truecolor and normally exports COLORTERM, but a
+# minimal launcher (Termux:Widget, `env -i`, a detached service) does not.
+# Skip multiplexers, where the outer terminal decides the depth: GNU screen
+# drops 24-bit colours by default.
+if [ -z "${TERM:-}" ]; then
+  export TERM=xterm-256color
+fi
+case "${TERM:-}" in
+  screen* | tmux*) ;;
+  *)
+    if [ -z "${COLORTERM:-}" ] && [ -z "${NO_COLOR:-}" ]; then
+      export COLORTERM=truecolor
+    fi
+    ;;
+esac
+
 # --- 2. TMPDIR --------------------------------------------------------------
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; then
   export TMPDIR="$PREFIX/tmp"
@@ -118,14 +137,13 @@ if [ "${OPENCODE_TERMUX_LOW_RAM:-0}" = "1" ]; then
   export BUN_JSC_useJIT=false
 fi
 
-# --- 7b. TUI animation frame rate --------------------------------------------
-# The animation clock defaults to 60 fps for every animated element. On a phone
-# that is sustained CPU and battery for spinners and short transitions, and a
-# terminal cannot draw faster than its own refresh anyway. 30 is visually the
-# same for the TUI's brief transitions and halves the work (patch 0009).
-if [ -z "${OPENCODE_TUI_FPS:-}" ]; then
-  export OPENCODE_TUI_FPS=30
-fi
+# --- 7b. TUI frame rate ------------------------------------------------------
+# Patches 0016 make the renderer adaptive: it caps any frame at
+# OPENCODE_TUI_MAX_FPS (default 120) and drops the steady clock to
+# OPENCODE_TUI_IDLE_FPS (default 30) while nothing animates. Do not pin
+# OPENCODE_TUI_FPS here: that is the older single, fixed cap and it would
+# disable the adaptive path (120 Hz panels would stay at the pinned value).
+# Both new knobs can still be overridden from the environment.
 
 # --- 8. reap orphaned service processes --------------------------------------
 # Every `opencode` start spawns `opencode serve --service` detached, and it
