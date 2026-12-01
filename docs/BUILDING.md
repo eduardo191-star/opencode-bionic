@@ -22,8 +22,10 @@ opencode --version
 ## Patches
 
 Every source delta lives in `termux/patches/` and must apply with
-`patch -p1 --forward` to a shallow upstream clone. After an upstream
-version bump breaks them, rebase:
+`patch -p1 --forward` to a shallow upstream clone. CI checks this on every
+change to the kit (`.github/workflows/patches.yml`); `workflow_dispatch` there
+also compiles a throwaway `.deb` of the branch without publishing a release.
+After an upstream version bump breaks them, rebase:
 
 ```bash
 bash termux/ci/prepare-build-tree.sh /tmp/refresh

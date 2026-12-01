@@ -272,3 +272,53 @@ Del log de 15 MB, sin un solo crash ni panic:
 
 El único con arreglo de código es el de los 824 watchers: parche 0007.
 Los demás son consecuencia del daemon viejo o de la red del dispositivo.
+
+## 9. Segunda pasada sobre el log de 2.4.2 (29 nov – 1 dic)
+
+Log nuevo: 1.5 MB, 243 arranques de CLI, 3.568 `watcher subscribe`, 827 WARN y
+10 ERROR. Ya no aparecen ni el bucle de PTY ni la caminata sin fin de
+ancestros (parches 0003 y 0007 funcionando). Quedan dos fallos reales:
+
+| Conteo | Mensaje | Diagnóstico |
+|---|---|---|
+| 456 | `watcher backend not supported; using fallback` | **bug**: 306 en `~/.config/opencode` y 150 en `skills`; los 456 son `type=directory` y el "fallback" no existía (`subscribeDirectory` devolvía `undefined` → stream vacío). Editar config/AGENTS.md no recargaba nada. |
+| 363 | `update check failed` → `HTTP 404` | **bug**: el binario se compila con `OPENCODE_CHANNEL=stable`; el servicio de updates sólo sirve `latest` y `dev`. El check automático se repite cada 10 min. |
+
+Comprobación del 404:
+
+```console
+$ curl -o /dev/null -w '%{http_code}\n' \
+    'https://opencode.ai/update/api/stable/cli/npm?current=2.4.2'
+404
+$ curl -o /dev/null -w '%{http_code}\n' \
+    'https://opencode.ai/update/api/latest/cli/npm?current=2.4.2'
+200
+```
+
+Además de ruido, ese check es peligroso en este paquete: detecta npm/bun en el
+dispositivo e instalaría `@anomalyco/opencode` encima del `.deb`, sustituyendo
+el binario Bionic (con PTY daemon e ICU 78 embebidos) por uno glibc.
+
+Parches nuevos, verificados con `patch -p1 --dry-run` sobre `fc31a485`
+después de 0001–0009:
+
+| # | Cambio | Archivo |
+|---|---|---|
+| 0010 | `fs.watch({ recursive: true })` para directorios en Android | `packages/core/src/filesystem/watcher.ts` |
+| 0011 | saltar el updater en Android y redirigir `/update` a `pkg upgrade` | `packages/cli/src/services/updater.ts` |
+
+Los 74 `event stream disconnected` (`ECONNRESET`) y los 3
+`Background service is unresponsive` son recuperaciones normales de un
+servicio en segundo plano que se reinicia; no hay crash, panic ni fuga nueva.
+Los 10 ERROR restantes son timeouts de `models.dev` y un modelo no disponible
+(configuración), no código.
+
+## 10. Dónde se compila
+
+Nada de esto se compila en el teléfono. `.github/workflows/opencode.yml`
+ejecuta `termux/ci/prepare-build-tree.sh` dentro de `termux-docker` y aplica
+`termux/patches/*.patch` en orden; el nuevo paso **Verify the patch kit
+applies** falla en segundos si un hunk dejó de aplicar. Para probar el kit de
+una rama sin publicar release, `.github/workflows/patches.yml` valida en cada
+push/PR y, con `workflow_dispatch`, compila un `.deb` de prueba (binario +
+ICU 78 + daemon PTY) como artifact.

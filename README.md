@@ -187,6 +187,18 @@ per window.
 newest 1024 events. `EACCES` on `/data/user/0` (never watchable from the
 sandbox) is treated like `ENOENT` instead of logging an error per watch.
 
+**Directory watches that work.** `@parcel/watcher` has no Android binding, so
+every `directory` subscription ended as an empty stream: editing
+`~/.config/opencode`, `AGENTS.md` or a skill never reached a running session.
+Android's kernel is Linux, so the watcher now uses recursive `fs.watch`
+(inotify) there and honours the same ignore list.
+
+**No doomed self-update.** This fork builds with channel `stable`, which the
+upstream update service does not serve (`HTTP 404` at every start and every
+10 minutes). On Android the background check is now skipped, `/update` points
+at `pkg upgrade opencode`, and an npm/bun "update" can no longer overwrite the
+Bionic binary with an upstream glibc build.
+
 **Correct scratch directory.** `os.tmpdir()` returns `/data/local/tmp`, which
 the app sandbox cannot write. The scratch root now resolves
 `TMPDIR`/`TEMP`/`TMP`/`$PREFIX/tmp` first.

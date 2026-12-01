@@ -351,6 +351,20 @@ jobs:
       - name: Confirm versions match
         run: bun termux/ci/versions.ts check
 
+      - name: Verify the patch kit applies
+        # Cheap failure before the arm runner spends ~30 minutes in docker.
+        # prepare-build-tree fetches the same tag/ref this leg builds and
+        # applies versions.ts + every termux/patches/*.patch; a stale hunk
+        # stops the job here with the rejected file in the log.
+        env:
+          OPENCODE_UPSTREAM_REF: ${{ steps.version.outputs.ref }}
+        run: |
+          set -euxo pipefail
+          TREE="$RUNNER_TEMP/patch-preflight"
+          rm -rf "$TREE"
+          bash termux/ci/prepare-build-tree.sh "$TREE" "${{ steps.version.outputs.version }}"
+          echo "→ kit applies to $(git -C "$TREE" rev-parse --short HEAD)"
+
       - name: Fetch PTY daemon artifact
         # The daemon is built by the separate `pty` workflow (Android NDK on an
         # x86_64 runner) and consumed here from the latest successful run, so

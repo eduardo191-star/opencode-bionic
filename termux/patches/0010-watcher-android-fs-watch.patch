@@ -1,0 +1,72 @@
+Make directory watches work on Android with fs.watch (inotify).
+
+Symptoms on Termux (from ~/.local/share/opencode/log/opencode.log, 2.4.2):
+
+  - 456 WARN "watcher backend not supported; using fallback"
+    (306x ~/.config/opencode, 150x ~/.config/opencode/skills)
+  - every one of those was a `type=directory` subscription, and the
+    "fallback" logged by 0002 does not exist: subscribeDirectory() returns
+    undefined, so the service turns the PubSub off and hands the caller an
+    empty Stream. Directory watches were silently dead.
+
+Root cause: @parcel/watcher publishes no android-arm64 binding and getBackend()
+only maps win32/darwin/linux, so subscribeDirectory() bails out on Android
+before it ever reaches parcel. Only `file` and `entries` watches worked,
+because those already use node:fs.watch.
+
+Impact: editing ~/.config/opencode/opencode.json, AGENTS.md, skills/ or any
+project directory never reached a running session; the TUI kept the config it
+read at boot. On a phone that is the normal way to change settings.
+
+Fix: the Android kernel is Linux and exposes inotify through node:fs.watch, so
+watch directories recursively with it. Respect the same ignore entries parcel
+would, publish the same { path, type: "update" } events, and stay quiet on the
+ENOENT/EACCES/EPERM the sandbox produces for paths it cannot read.
+
+Applies after 0002, to packages/core/src/filesystem/watcher.ts (v2.4.2).
+---
+diff --git a/packages/core/src/filesystem/watcher.ts b/packages/core/src/filesystem/watcher.ts
+index 0715036..7e0b6f2 100644
+--- a/packages/core/src/filesystem/watcher.ts
++++ b/packages/core/src/filesystem/watcher.ts
+@@ -233,6 +233,40 @@ export const nativeLayer = Layer.succeed(
+           ),
+         )
+       }
++      // Android ships no @parcel/watcher binding and getBackend() has no android
++      // entry, so every directory watch used to end as a silent Stream.empty:
++      // editing ~/.config/opencode or an AGENTS.md never reached the running
++      // session (456 "watcher backend not supported" warnings, zero watches).
++      // The kernel is Linux, so fs.watch/inotify is available; use it
++      // recursively, which is exactly what the parcel backend would do.
++      if (process.platform === "android") {
++        const ignored = input.ignore.map((entry) => path.resolve(input.target, entry))
++        return Effect.try({
++          try: () =>
++            watch(input.target, { recursive: true }, (_event, file) => {
++              const target = file ? path.join(input.target, file) : input.target
++              if (ignored.some((entry) => FSUtil.contains(entry, target))) return
++              input.publish({ path: target, type: "update" })
++            }),
++          catch: (error) => error,
++        }).pipe(
++          Effect.map((subscription): Subscription => {
++            subscription.on("error", (error: unknown) =>
++              Effect.runFork(Effect.logWarning("watcher callback failed", { path: input.target, error })),
++            )
++            return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
++          }),
++          // ENOENT (removed directory) and the sandbox's EACCES/EPERM are
++          // normal: end the stream quietly instead of logging per subscribe.
++          Effect.catch((error) =>
++            isRecord(error) && (error.code === "ENOENT" || error.code === "EACCES" || error.code === "EPERM")
++              ? Effect.undefined
++              : Effect.logWarning("failed to watch directory", { path: input.target, error }).pipe(
++                  Effect.as(undefined),
++                ),
++          ),
++        )
++      }
+       return subscribeDirectory(watcher(), getBackend(), input.target, input.ignore, input.publish)
+     },
+   }),

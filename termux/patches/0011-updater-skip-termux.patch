@@ -1,0 +1,66 @@
+Stop the updater on Termux: it 404s and would break the package.
+
+Symptoms on Termux (from ~/.local/share/opencode/log/opencode.log, 2.4.2):
+
+  - 363 WARN "update check failed"
+      error="UpgradeError: The update service returned HTTP 404."
+    in a two-day log, one at every start and again every ten minutes.
+
+Root cause: this fork is built with OPENCODE_CHANNEL=stable (the apt channel),
+but the upstream update service only serves `latest` and `dev`:
+
+  $ curl -o /dev/null -w '%{http_code}' \
+      'https://opencode.ai/update/api/stable/cli/npm?current=2.4.2'
+  404
+
+So every background check (default.ts repeats updater.run every 10 minutes)
+fails and logs a warning, forever.
+
+The update is not only noisy, it is wrong for this package: method detection
+sees npm/bun on the device and would install @anomalyco/opencode over the
+Termux .deb, replacing a Bionic binary that embeds our PTY daemon and ICU 78
+with an upstream glibc build. Termux packages are owned by apt/pkg.
+
+Fix: skip the automatic check on android (debug line only) and answer /update
+with the command that actually works, `pkg upgrade opencode`. The
+OPENCODE_DISABLE_AUTOUPDATE escape hatch still applies everywhere else.
+
+Applies to packages/cli/src/services/updater.ts (v2.4.2).
+---
+diff --git a/packages/cli/src/services/updater.ts b/packages/cli/src/services/updater.ts
+index 0c38bab..72d2761 100644
+--- a/packages/cli/src/services/updater.ts
++++ b/packages/cli/src/services/updater.ts
+@@ -605,6 +605,20 @@ const make = Effect.gen(function* () {
+   })
+ 
+   const inspect = Effect.fnUntraced(function* () {
++    // Termux installs this build as an apt/pkg-managed .deb. A self-update
++    // would replace it with an upstream glibc binary (losing the bundled PTY
++    // daemon and ICU 78), and the background check polled a channel upstream
++    // does not serve: "stable" returns HTTP 404, once per start and every ten
++    // minutes (363 warnings in a single device log). Never update from inside
++    // an Android build; `pkg upgrade opencode` owns it.
++    if (process.platform === "android") {
++      yield* Effect.logDebug("update check skipped", {
++        reason: "termux-package",
++        version: OPENCODE_VERSION,
++        channel: OPENCODE_CHANNEL,
++      })
++      return undefined
++    }
+     if (OPENCODE_LOCAL || ["1", "true"].includes(process.env.OPENCODE_DISABLE_AUTOUPDATE?.toLowerCase() ?? "")) {
+       yield* Effect.logInfo("update check skipped", {
+         reason: OPENCODE_LOCAL ? "local-install" : "disabled",
+@@ -665,6 +679,11 @@ const make = Effect.gen(function* () {
+         type: "unavailable" as const,
+         message: "This build runs from a source checkout. Use an installed OpenCode release to check for updates.",
+       }
++    if (process.platform === "android")
++      return {
++        type: "unavailable" as const,
++        message: "This build is managed by the Termux package. Run `pkg upgrade opencode` to update it.",
++      }
+     const detected = yield* method()
+     if (!detected && installedOwner) {
+       const data = yield* release("npm")
