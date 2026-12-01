@@ -224,6 +224,24 @@ those on Android. The launcher also exports `PREFIX` and a working `SHELL`
 (Termux:Widget starts without either), so the server, its tools and every
 subagent see the same environment.
 
+**Frame rate that follows the panel.** The renderer and the animation clock
+were both pinned at 60 fps, so a 120 Hz phone never painted faster than 60. The
+renderer now caps frames at `OPENCODE_TUI_MAX_FPS` (default 120) while it drops
+to `OPENCODE_TUI_IDLE_FPS` (default 30) when nothing moves; animations use the
+whole budget and the idle screen costs nothing. `OPENCODE_TUI_FPS` still works
+as the older single knob.
+
+**Overlays fit a zoomed terminal.** Dialog widths, toast widths and the
+select-list row budget were computed as `terminal - N` without a floor, so a
+pinch-zoomed or very short terminal produced negative sizes. Those are clamped
+now, the split-footer shrinks instead of swallowing a short screen, and Android
+gets the terminal title too.
+
+**Touch works through the mouse protocol.** The TUI already enables terminal
+mouse capture by default (`mouse: true`), which is what Termux translates taps
+and drags into, so tap-to-click, scrolling and pane resizing work without a
+keyboard.
+
 **IPv4-first DNS.** Bionic has no `/etc/resolv.conf`, and carriers often
 blackhole AAAA lookups. On Android the CLI sets `dns.setDefaultResultOrder
 ("ipv4first")` so a missing IPv6 route cannot stall a request.

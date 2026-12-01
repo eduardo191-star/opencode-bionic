@@ -1,0 +1,181 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Tue, 1 Dec 2026 17:26:32 -0600
+Subject: [PATCH] Make the TUI frame rate adaptive up to 120 fps
+
+---
+ packages/tui/src/app.tsx                   |  5 +-
+ packages/tui/src/mini/runtime.lifecycle.ts |  6 ++-
+ packages/tui/src/ui/animation.ts           | 19 +++-----
+ packages/tui/src/util/fps.ts               | 55 ++++++++++++++++++++++
+ 4 files changed, 70 insertions(+), 15 deletions(-)
+ create mode 100644 packages/tui/src/util/fps.ts
+
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index ff303a3..9f6da6f 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -107,6 +107,7 @@ import { COMMAND_PALETTE_COMMAND, Keymap, type KeymapCommand } from "./context/k
+ import { DialogVariant } from "./component/dialog-variant"
+ import { DialogSpeed } from "./component/dialog-speed"
+ import { destroyRenderer, setTerminalTitle } from "./util/renderer"
++import * as Fps from "./util/fps"
+ import { cliErrorMessage, errorFormat } from "./util/error"
+ import { AttentionProvider } from "./context/attention"
+ import { StorageProvider, useStorage } from "./context/storage"
+@@ -254,7 +255,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+     Effect.gen(function* () {
+       const options = {
+         externalOutputMode: "passthrough",
+-        targetFps: 60,
++        targetFps: Fps.idleFps(),
++        maxFps: Fps.maxFps(),
+         gatherStats: false,
+         exitOnCtrlC: false,
+         useKittyKeyboard: {},
+@@ -293,6 +295,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
+         )
+       })
+       renderer.setMaxListeners(15)
++      Fps.install(renderer)
+       const clipboard = yield* Effect.acquireRelease(
+         Effect.sync(() => createTuiClipboard(renderer)),
+         (clipboard) =>
+diff --git a/packages/tui/src/mini/runtime.lifecycle.ts b/packages/tui/src/mini/runtime.lifecycle.ts
+index 880ca08..400bfe4 100644
+--- a/packages/tui/src/mini/runtime.lifecycle.ts
++++ b/packages/tui/src/mini/runtime.lifecycle.ts
+@@ -18,6 +18,7 @@ import {
+ } from "@opentui/core"
+ import { isFallbackTitle } from "@opencode/util/session-title-fallback"
+ import { setTerminalTitle } from "../util/renderer"
++import * as Fps from "../util/fps"
+ import { monoSnapshot } from "./mono"
+ import { entrySplash, exitSplash } from "./splash"
+ import { resolveRunTheme } from "./theme"
+@@ -159,8 +160,8 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
+   const mono = miniSettings.mono
+   const renderer = await createCliRenderer({
+     stdin: input.host.terminal.stdin,
+-    targetFps: 30,
+-    maxFps: 60,
++    targetFps: Fps.idleFps(),
++    maxFps: Fps.maxFps(),
+     useMouse: false,
+     autoFocus: false,
+     openConsoleOnError: false,
+@@ -175,6 +176,7 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
+     clearOnShutdown: false,
+   })
+   if (mono) renderer.on(CliRenderEvents.EXTERNAL_OUTPUT, monoSnapshot)
++  Fps.install(renderer)
+   const setTitle = (title?: string) => {
+     if (input.host.platform !== "linux") return
+     if (!title || isFallbackTitle(title)) return setTerminalTitle(renderer, "OpenCode")
+diff --git a/packages/tui/src/ui/animation.ts b/packages/tui/src/ui/animation.ts
+index c601982..869e110 100644
+--- a/packages/tui/src/ui/animation.ts
++++ b/packages/tui/src/ui/animation.ts
+@@ -1,6 +1,7 @@
+ import type { CliRenderer } from "@opentui/core"
+ import { useRenderer } from "@opentui/solid"
+ import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js"
++import { Fps } from "../util/fps"
+ 
+ type AnimatableValue = number | readonly number[]
+ type AnimatableTarget = Record<string, AnimatableValue>
+@@ -217,22 +218,15 @@ function clone<T extends AnimatableTarget>(target: T) {
+   ) as T
+ }
+ 
+-// Animation frame rate. The clock used to run at a hard 60 fps, which on a
+-// phone is constant CPU and battery for spinners and transitions that a
+-// terminal cannot even draw faster than its own refresh. OPENCODE_TUI_FPS
+-// overrides it; 30 is visually identical for the TUI's short transitions and
+-// halves the work.
+-const animationFps = (() => {
+-  const raw = Number(process.env.OPENCODE_TUI_FPS ?? "30")
+-  if (!Number.isFinite(raw)) return 30
+-  return Math.min(120, Math.max(1, Math.round(raw)))
+-})()
+-
++// Animations run only while a task exists, so they can use the whole refresh
++// budget; the renderer drops back to its idle rate when the last one stops.
++// See util/fps.ts for the two knobs and their environment overrides.
+ function schedule(renderer: CliRenderer, task: AnimationTask) {
+   const clock = clocks.get(renderer)
+   if (clock) return void clock.tasks.add(task)
+   const tasks = new Set([task])
+-  const stop = renderer.onAnimationTick(animationFps, (_deltaTime, _ticks, now) => {
++  Fps.resume(renderer)
++  const stop = renderer.onAnimationTick(Fps.maxFps(), (_deltaTime, _ticks, now) => {
+     for (const task of tasks) if (!task(now)) unschedule(renderer, task)
+   })
+   clocks.set(renderer, { tasks, stop })
+@@ -243,4 +237,5 @@ function unschedule(renderer: CliRenderer, task: AnimationTask) {
+   if (!clock?.tasks.delete(task) || clock.tasks.size > 0) return
+   clock.stop()
+   clocks.delete(renderer)
++  Fps.rest(renderer)
+ }
+diff --git a/packages/tui/src/util/fps.ts b/packages/tui/src/util/fps.ts
+new file mode 100644
+index 0000000..47202a3
+--- /dev/null
++++ b/packages/tui/src/util/fps.ts
+@@ -0,0 +1,55 @@
++import type { CliRenderer } from "@opentui/core"
++
++/**
++ * Frame-rate control for the TUI renderer.
++ *
++ * Rendering is demand driven: a frame is drawn when the tree changes. Two
++ * clocks sit on top of that, and both were pinned at 60 fps, so a 120 Hz panel
++ * never painted faster than 60.
++ *
++ * - `maxFps` caps any frame, including the one-shot frames a keypress or an
++ *   animation tick requests.
++ * - `targetFps` is the steady rate while continuous rendering runs.
++ *
++ * Keep the cap at the panel rate and drop the steady rate while nothing
++ * animates: an idle screen costs nothing, while a spinner or a transition can
++ * use the whole refresh budget. `OPENCODE_TUI_MAX_FPS` (default 120) and
++ * `OPENCODE_TUI_IDLE_FPS` (default 30) set the two values; the older single
++ * knob `OPENCODE_TUI_FPS`, still honoured above, wins over the maximum.
++ */
++
++const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
++
++function read(name: string) {
++  const raw = Number(process.env[name])
++  return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : undefined
++}
++
++/** Highest rate the terminal may be asked to paint, for animations and one-shot frames. */
++export function maxFps() {
++  return clamp(read("OPENCODE_TUI_FPS") ?? read("OPENCODE_TUI_MAX_FPS") ?? 120, 30, 240)
++}
++
++/** Steady rate while the screen is still. */
++export function idleFps() {
++  return clamp(read("OPENCODE_TUI_IDLE_FPS") ?? 30, 1, maxFps())
++}
++
++/** Apply the frame budget once, right after the renderer exists. */
++export function install(renderer: CliRenderer) {
++  renderer.maxFps = maxFps()
++  renderer.targetFps = idleFps()
++}
++
++/** Open the throttle while animations run. */
++export function resume(renderer: CliRenderer) {
++  renderer.maxFps = maxFps()
++  renderer.targetFps = maxFps()
++}
++
++/** Close it again once the last animation stops. */
++export function rest(renderer: CliRenderer) {
++  renderer.targetFps = idleFps()
++}
++
++export * as Fps from "./fps.js"

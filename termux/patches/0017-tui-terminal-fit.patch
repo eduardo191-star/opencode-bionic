@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: b <b@b>
+Date: Tue, 1 Dec 2026 17:26:50 -0600
+Subject: [PATCH] Fit TUI overlays to small, zoomed and short terminals
+
+---
+ packages/tui/src/component/devtools-bar.tsx | 3 ++-
+ packages/tui/src/mini/runtime.lifecycle.ts  | 7 +++++--
+ packages/tui/src/ui/dialog-select.tsx       | 2 +-
+ packages/tui/src/ui/dialog.tsx              | 4 ++--
+ packages/tui/src/ui/toast.tsx               | 2 +-
+ 5 files changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/packages/tui/src/component/devtools-bar.tsx b/packages/tui/src/component/devtools-bar.tsx
+index 07b4992..8849657 100644
+--- a/packages/tui/src/component/devtools-bar.tsx
++++ b/packages/tui/src/component/devtools-bar.tsx
+@@ -476,13 +476,14 @@ function BarItem(props: ParentProps<{ active: boolean; onClick: () => void }>) {
+ function PanelBox(props: ParentProps) {
+   const theme = useTheme()
+   const renderer = useRenderer()
++  const dimensions = useTerminalDimensions()
+   return (
+     <box
+       position="absolute"
+       zIndex={2600}
+       bottom={1}
+       left={-1}
+-      width={42}
++      width={Math.min(42, dimensions().width)}
+       paddingLeft={2}
+       paddingRight={2}
+       paddingTop={1}
+diff --git a/packages/tui/src/mini/runtime.lifecycle.ts b/packages/tui/src/mini/runtime.lifecycle.ts
+index 400bfe4..485f58d 100644
+--- a/packages/tui/src/mini/runtime.lifecycle.ts
++++ b/packages/tui/src/mini/runtime.lifecycle.ts
+@@ -158,6 +158,9 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
+   const tuiConfig = await input.tuiConfig
+   const miniSettings = resolveMiniSettings(tuiConfig)
+   const mono = miniSettings.mono
++  // A zoomed-in terminal can be shorter than the footer itself; keep at least
++  // one transcript row visible instead of letting the footer take the screen.
++  const footerHeight = Math.min(FOOTER_HEIGHT, Math.max(1, (process.stdout.rows ?? 24) - 2))
+   const renderer = await createCliRenderer({
+     stdin: input.host.terminal.stdin,
+     targetFps: Fps.idleFps(),
+@@ -170,7 +173,7 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
+       ? { disambiguate: false, alternateKeys: false, events: false, allKeysAsEscapes: false, reportText: false }
+       : { events: input.host.platform === "win32" },
+     screenMode: "split-footer",
+-    footerHeight: FOOTER_HEIGHT,
++    footerHeight,
+     externalOutputMode: "capture-stdout",
+     consoleMode: "disabled",
+     clearOnShutdown: false,
+@@ -178,7 +181,7 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
+   if (mono) renderer.on(CliRenderEvents.EXTERNAL_OUTPUT, monoSnapshot)
+   Fps.install(renderer)
+   const setTitle = (title?: string) => {
+-    if (input.host.platform !== "linux") return
++    if (input.host.platform !== "linux" && input.host.platform !== "android") return
+     if (!title || isFallbackTitle(title)) return setTerminalTitle(renderer, "OpenCode")
+     setTerminalTitle(renderer, `OC | ${title.length > 40 ? title.slice(0, 37) + "…" : title}`)
+   }
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index 919f588..8aa6819 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -276,7 +276,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+   })
+ 
+   const dimensions = useTerminalDimensions()
+-  const limit = createMemo(() => Math.floor(dimensions().height / 2) - 6)
++  const limit = createMemo(() => Math.max(1, Math.floor(dimensions().height / 2) - 6))
+   // Computed once here so per-row details do not each call useTerminalDimensions(),
+   // which registers one renderer resize listener per mounted row.
+   const detailsWidth = createMemo(() =>
+diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
+index 3692af5..ba967e8 100644
+--- a/packages/tui/src/ui/dialog.tsx
++++ b/packages/tui/src/ui/dialog.tsx
+@@ -64,7 +64,7 @@ export function Dialog(
+         justifyContent={props.centered ? "center" : undefined}
+         position="absolute"
+         zIndex={3000}
+-        paddingTop={props.centered ? 0 : dimensions().height / 4}
++        paddingTop={props.centered ? 0 : Math.max(0, Math.floor(dimensions().height / 4))}
+         left={0}
+         top={0}
+         backgroundColor={RGBA.fromInts(0, 0, 0, 150)}
+@@ -78,7 +78,7 @@ export function Dialog(
+             e.stopPropagation()
+           }}
+           width={dialogWidth(props.size ?? "medium")}
+-          maxWidth={dimensions().width - 2}
++          maxWidth={Math.max(1, dimensions().width - 2)}
+           backgroundColor={theme.background.base}
+           paddingTop={1}
+         >
+diff --git a/packages/tui/src/ui/toast.tsx b/packages/tui/src/ui/toast.tsx
+index 572da06..284f2b4 100644
+--- a/packages/tui/src/ui/toast.tsx
++++ b/packages/tui/src/ui/toast.tsx
+@@ -48,7 +48,7 @@ function ToastSurface(props: {
+       position="absolute"
+       top={1}
+       right={2}
+-      maxWidth={Math.min(60, dimensions().width - 6)}
++      maxWidth={Math.max(1, Math.min(60, dimensions().width - 6))}
+       justifyContent="center"
+       alignItems="flex-start"
+       borderColor={theme.text.feedback[props.toast.variant].base}

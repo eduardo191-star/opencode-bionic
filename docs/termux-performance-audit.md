@@ -435,3 +435,35 @@ seguía funcionando: sin método detectado pedía `--method`, y con
 glibc de upstream (perdiendo el daemon PTY y la ICU 78 embebidos). El parche
 0015 hace que `opencode upgrade` falle en Android con
 `pkg upgrade opencode`, que es el único camino correcto para este paquete.
+
+### TUI: refresco dinámico y pantallas pequeñas
+
+El parche 0009 bajó el reloj de animaciones a 30 fps para ahorrar batería,
+pero el renderer seguía con `targetFps: 60` fijo y sin `maxFps`: en un panel
+de 120 Hz el TUI nunca pasaba de 60, y en reposo el reloj continuo no aportaba
+nada visible.
+
+`0016-dynamic-fps.patch` separa los dos relojes de opentui:
+
+- `maxFps` (tope de cualquier frame, incluidos los one-shot de teclado y
+  animación): `OPENCODE_TUI_MAX_FPS`, por defecto **120**.
+- `targetFps` (ritmo continuo): `OPENCODE_TUI_IDLE_FPS`, por defecto **30**.
+- Mientras hay animaciones corriendo, `ui/animation.ts` sube el ritmo al tope
+  y lo devuelve al idle cuando la última termina.
+- `OPENCODE_TUI_FPS` sigue funcionando como el mando antiguo y gana al tope,
+  para no romper configuraciones existentes.
+
+`0017-tui-terminal-fit.patch` corrige los tamaños que se volvían negativos o
+desbordaban al hacer zoom (fuente grande = menos columnas/filas):
+
+- `maxWidth` de diálogos: `max(1, width - 2)`.
+- `maxWidth` de toasts: `max(1, min(60, width - 6))`.
+- filas del `dialog-select`: `max(1, floor(height / 2) - 6)`.
+- panel de devtools: ancho `min(42, width)`.
+- footer del modo split: `min(4, max(1, rows - 2))`, para que una terminal de
+  cuatro filas no quede cubierta entera por el footer.
+- Título de terminal también en `android` (antes sólo `linux`).
+
+El touch no necesita parche: opentui activa la captura de ratón por defecto
+(`mouse: true`) y Termux traduce toques y arrastres a eventos de ratón, así
+que tap-para-click, scroll y redimensionado de paneles ya funcionan.
