@@ -104,10 +104,15 @@ fi
 # Installed-Size is in KiB, rounded up. dpkg uses this only for UX; be
 # approximate but not wildly wrong.
 SIZE_KB=$(( ( $(stat -c%s "$BIN") + 1023 ) / 1024 ))
+# Search tools (glob/grep) and every exploring subagent shell out to ripgrep.
+# Termux ships it as `ripgrep` (Bionic aarch64); without this dependency a
+# clean install throws "unsupported platform for ripgrep: arm64-android".
+# Debian control files have no comment syntax, so this note stays out here.
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: $PKG
 Version: $VERSION
 Architecture: $ARCH
+Depends: ripgrep
 Maintainer: opencode-bionic <noreply@github.com>
 Installed-Size: $SIZE_KB
 Section: devel

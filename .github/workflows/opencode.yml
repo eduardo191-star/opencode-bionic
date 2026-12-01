@@ -468,6 +468,12 @@ jobs:
               || { echo "error: .deb is missing lib/opencode/bin/opencode-pty" >&2; exit 1; }
             echo "→ verified: .deb contains the pty daemon"
           fi
+          # Search tools (glob/grep) and exploring subagents need the Termux
+          # ripgrep package; never ship a .deb whose control file lost it.
+          dpkg-deb -f "$GITHUB_WORKSPACE/dist/opencode_${VERSION}_aarch64.deb" Depends \
+            | grep -qw ripgrep \
+            || { echo "error: .deb does not depend on ripgrep" >&2; exit 1; }
+          echo "→ verified: .deb depends on ripgrep"
           cp "$OUT_HOST/opencode" "$GITHUB_WORKSPACE/dist/opencode"
           ( cd "$GITHUB_WORKSPACE/dist" && sha256sum opencode "opencode_${VERSION}_aarch64.deb" > SHA256SUMS )
 

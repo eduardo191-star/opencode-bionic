@@ -181,6 +181,8 @@ jobs:
           if [ -f dist/opencode-pty ]; then PTYD="$GITHUB_WORKSPACE/dist/opencode-pty"; fi
           bash termux/ci/package-deb.sh "$OUT_HOST/opencode" "$RELEASE" \
             "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/dist/libicu78-libs" "$PTYD"
+          dpkg-deb -f "dist/opencode_${RELEASE}_aarch64.deb" Depends | grep -qw ripgrep \
+            || { echo "error: test .deb does not depend on ripgrep" >&2; exit 1; }
           cp "$OUT_HOST/opencode" dist/opencode
           ( cd dist && sha256sum opencode "opencode_${RELEASE}_aarch64.deb" > SHA256SUMS )
 

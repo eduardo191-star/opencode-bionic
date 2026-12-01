@@ -322,3 +322,116 @@ applies** falla en segundos si un hunk dejó de aplicar. Para probar el kit de
 una rama sin publicar release, `.github/workflows/patches.yml` valida en cada
 push/PR y, con `workflow_dispatch`, compila un `.deb` de prueba (binario +
 ICU 78 + daemon PTY) como artifact.
+
+## 11. Herramientas de los agentes (read/edit/find/glob/patch)
+
+Revisadas las implementaciones de `packages/core/src/tool/plugin/` y las
+llamadas a binarios externos. En 2.4.2 **no existe una herramienta `find`**:
+`glob` la reemplazó (busca rutas con `rg --files`). Si un agente pide `find`,
+recibe "herramienta desconocida" en cualquier plataforma; no es un fallo de
+Termux.
+
+Qué usa cada herramienta:
+
+| Herramienta | Implementación | Binario externo |
+|---|---|---|
+| `read` | `node:fs` directo (`environment/local.ts`) | ninguno |
+| `write` | `FileAccess` + `node:fs` | ninguno |
+| `edit` | búsqueda/reemplazo en JS | ninguno |
+| `patch` | parser propio (`@opencode/util/patch`) | ninguno |
+| `glob` / `grep` | `packages/core/src/ripgrep.ts` | **`rg`** |
+| `subagent` | sesión hija en el mismo servidor | hereda el `PATH` del servidor |
+
+Evidencia de la base de sesiones (33.671 llamadas): 1.143 `read`, 1.586
+`edit`, 2.560 `write`, 151 `grep` y 21 `glob` completadas. Los errores son
+del modelo, no del entorno: 37 `edit` con "oldString not found", 6 `read` de
+rutas inexistentes o binarios, 3 `grep` con una ruta que no existe. Ningún
+fallo de permisos ni de plataforma.
+
+El fallo real está en el arranque desde cero:
+
+- `RipgrepBinary.PLATFORM` sólo define `arm64-darwin`, `arm64-linux`,
+  `x64-darwin`, `x64-linux` y win32. En Android la clave es `arm64-android`,
+  que no existe → `unsupported platform for ripgrep: arm64-android`.
+- El `.deb` no declaraba dependencias, así que una instalación limpia
+  (`pkg install opencode`) no tiene `rg`, aunque Termux lo empaquete como
+  `ripgrep` (aarch64/Bionic).
+- BurntSushi no publica binario android; los tarballs gnu/musl no cargan en
+  Bionic, así que la descarga automática nunca puede funcionar ahí.
+- Termux:Widget y los hijos `serve --service` pueden arrancar con un `PATH`
+  mínimo sin `$PREFIX/bin`; incluso con `ripgrep` instalado, `rg` no se
+  encontraba.
+
+Correcciones:
+
+| Dónde | Cambio |
+|---|---|
+| `termux/patches/0012-ripgrep-android.patch` | resolver `$PREFIX/bin/rg` explícitamente, no descargar en Android, y error accionable (`pkg install ripgrep`) |
+| `termux/ci/package-deb.sh` | `Depends: ripgrep` en el control del `.deb` |
+| `termux/opencode-launcher.sh` | garantizar `$PREFIX/bin` en `PATH` antes de `exec` |
+| `opencode.yml` / `patches.yml` | fallar el packaging si el `.deb` pierde esa dependencia |
+
+Los subagentes no necesitan un parche propio: corren en el mismo servidor y
+heredan su entorno, de modo que el `PATH` y `rg` corregidos aplican también a
+`explore`, `general` y los agentes de la configuración del usuario.
+
+## 12. Rutas del sistema y `$PREFIX` (segunda pasada)
+
+Upstream trata Android como Linux y busca archivos del sistema en `/etc`.
+En Termux `/etc` es la imagen de solo lectura de Android: no se puede
+escribir y no contiene nada de Termux. Todo lo que un paquete instala vive
+bajo `$PREFIX` (`/data/data/com.termux/files/usr`). Rutas afectadas:
+
+| Archivo | Upstream | Termux |
+|---|---|---|
+| Configuración de sistema | `/etc/opencode` | `$PREFIX/etc/opencode` |
+| Config de git del sistema | `/etc/gitconfig` | `$PREFIX/etc/gitconfig` |
+| Lista de shells | `/etc/shells` | `$PREFIX/etc/shells` |
+| `~usuario` | `/etc/passwd` | `$PREFIX/etc/passwd` |
+| Shell por defecto | `/bin/sh` (toybox en Android) | `$PREFIX/bin/{bash,sh}` |
+
+Consecuencias reales: una config en `$PREFIX/etc/opencode` nunca se cargaba,
+el fingerprint de git ignoraba cambios en `$PREFIX/etc/gitconfig`, y si
+`SHELL` faltaba (Termux:Widget) el shell caía en el `sh` de toybox en vez del
+bash de Termux.
+
+`termux/patches/0013-prefix-system-paths.patch` corrige los cuatro lectores
+(`config/discovery.ts`, `git.ts`, `shell/select.ts`, `shell/parse.ts`) sólo
+en la rama `process.platform === "android"`; Linux/macOS/Windows no cambian.
+El launcher ahora hace `export PREFIX` y define `SHELL` si viene vacío o
+apunta a un ejecutable inexistente.
+
+### Temporales
+
+El parche 0004 corrigió `global-roots.ts`, pero cinco llamadas seguían usando
+`node:os` `tmpdir()` directamente y volvían a fallar con
+`EACCES ... /data/local/tmp` cuando `TMPDIR` no estaba definido:
+
+- buffer del editor externo (`packages/tui/src/editor.ts`)
+- volcado del devtools bar (`devtools-bar.tsx`)
+- exportar una sesión a un archivo temporal (`routes/session/index.tsx`)
+- lote de archivos untracked para git (`plugin/vcs/git.ts`)
+- directorio de trabajo del relay de búsqueda web de Claude (`websearch.ts`)
+
+`termux/patches/0014-tmpdir-android.patch` añade `@opencode/util/tmp` con la
+misma cadena de respaldo (`TMPDIR` → `TEMP` → `TMP` → `$PREFIX/tmp`) y lo usa
+en esos cinco puntos. Fuera de Android devuelve `os.tmpdir()` sin cambios.
+
+### Lo que no necesita parche
+
+- `open` (npm) ya elige `xdg-open` cuando `process.platform === "android"`,
+  y Termux instala `xdg-open`/`termux-open`.
+- Los binarios `git`, `rg`, `bash` y `less` se resuelven por `PATH`; el
+  launcher garantiza `$PREFIX/bin`. `less` es opcional: si falta, la lista de
+  sesiones se imprime directamente.
+- La lectura/escritura/edición de archivos (`read`, `write`, `edit`, `patch`)
+  sigue siendo Node puro.
+
+### `opencode upgrade`
+
+El parche 0011 sólo desactivó la comprobación automática. El comando explícito
+seguía funcionando: sin método detectado pedía `--method`, y con
+`--method npm|curl` sobrescribía el binario Bionic del `.deb` con un release
+glibc de upstream (perdiendo el daemon PTY y la ICU 78 embebidos). El parche
+0015 hace que `opencode upgrade` falle en Android con
+`pkg upgrade opencode`, que es el único camino correcto para este paquete.

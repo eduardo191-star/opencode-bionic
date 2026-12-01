@@ -197,11 +197,32 @@ Android's kernel is Linux, so the watcher now uses recursive `fs.watch`
 upstream update service does not serve (`HTTP 404` at every start and every
 10 minutes). On Android the background check is now skipped, `/update` points
 at `pkg upgrade opencode`, and an npm/bun "update" can no longer overwrite the
-Bionic binary with an upstream glibc build.
+Bionic binary with an upstream glibc build. `opencode upgrade` refuses on
+Termux (even with `--method`) and prints the package-manager command instead.
+
+**Search tools that work on a clean install.** `glob`, `grep` and every
+exploring subagent shell out to ripgrep. Upstream only publishes darwin/linux/
+win32 assets, so Android fell through to `unsupported platform for ripgrep:
+arm64-android` unless `rg` happened to be on PATH. The `.deb` now depends on
+Termux's `ripgrep` package, the launcher guarantees `$PREFIX/bin` is on PATH
+(Termux:Widget starts with a minimal one), and the binary resolves
+`$PREFIX/bin/rg` explicitly with an actionable error if it is missing.
+`read`, `write`, `edit` and `patch` are pure Node/JS and need no external
+program.
 
 **Correct scratch directory.** `os.tmpdir()` returns `/data/local/tmp`, which
 the app sandbox cannot write. The scratch root now resolves
-`TMPDIR`/`TEMP`/`TMP`/`$PREFIX/tmp` first.
+`TMPDIR`/`TEMP`/`TMP`/`$PREFIX/tmp` first, and the same helper is used by the
+external editor, session export, debug dumps, git untracked batching and the
+Claude web-search relay instead of their own `os.tmpdir()` calls.
+
+**System files come from the prefix.** Android's `/etc` is a read-only system
+image, so `$PREFIX/etc/opencode`, `$PREFIX/etc/gitconfig`, `$PREFIX/etc/shells`
+and `$PREFIX/etc/passwd` are the Termux equivalents. System config discovery,
+git's repository fingerprint, shell selection and `~user` expansion now read
+those on Android. The launcher also exports `PREFIX` and a working `SHELL`
+(Termux:Widget starts without either), so the server, its tools and every
+subagent see the same environment.
 
 **IPv4-first DNS.** Bionic has no `/etc/resolv.conf`, and carriers often
 blackhole AAAA lookups. On Android the CLI sets `dns.setDefaultResultOrder

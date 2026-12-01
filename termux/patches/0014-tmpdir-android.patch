@@ -1,0 +1,157 @@
+Use a writable temp directory on Android, not /data/local/tmp.
+
+Patch 0004 fixed the XDG tmp root in packages/util/src/global-roots.ts, but
+several call sites still use node:os tmpdir() directly and therefore break
+whenever TMPDIR is unset (raw binary launch, minimal service environments):
+
+  - the external-editor buffer (TUI)
+  - the debug dump from the devtools bar (TUI)
+  - exporting a session to a temp file (TUI)
+  - batching untracked files for git (core VCS plugin)
+  - the working directory for the Claude web-search relay (core provider)
+
+Add @opencode/util/tmp with the same Android fallback as global-roots
+(TMPDIR -> TEMP -> TMP -> $PREFIX/tmp -> os.tmpdir()) and use it at each of
+those call sites. Non-Android behaviour is unchanged.
+
+Applies after 0013, to upstream v2.4.2.
+---
+diff --git a/packages/core/src/plugin/provider/claude-agent/claude/websearch.ts b/packages/core/src/plugin/provider/claude-agent/claude/websearch.ts
+index 05b71e1..31a67f2 100644
+--- a/packages/core/src/plugin/provider/claude-agent/claude/websearch.ts
++++ b/packages/core/src/plugin/provider/claude-agent/claude/websearch.ts
+@@ -2,8 +2,8 @@ export * as ClaudeWebSearch from "./websearch.js"
+ 
+ import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
+ import type { WebSearch } from "@opencode/plugin/effect"
++import { tmpdir } from "@opencode/util/tmp"
+ import { Effect, Option, Schema } from "effect"
+-import os from "node:os"
+ import { ClaudeAgentError } from "../language-model/claude-agent-error.js"
+ import type { ClaudeIO } from "./io.js"
+ import { ClaudeQueryOptions } from "./query-options.js"
+@@ -39,7 +39,7 @@ export const search = Effect.fn("ClaudeWebSearch.search")(function* (input: {
+         options: {
+           ...ClaudeQueryOptions.base(input),
+           // The search reads no files, so it runs outside the project
+-          cwd: os.tmpdir(),
++          cwd: tmpdir(),
+           // WebSearch returns page contents encrypted, so a model has to run it. The cheapest one is enough.
+           model: "haiku",
+           systemPrompt: SYSTEM,
+diff --git a/packages/core/src/plugin/vcs/git.ts b/packages/core/src/plugin/vcs/git.ts
+index 1b5da65..0dae183 100644
+--- a/packages/core/src/plugin/vcs/git.ts
++++ b/packages/core/src/plugin/vcs/git.ts
+@@ -2,7 +2,6 @@ export * as VcsGitPlugin from "./git.js"
+ 
+ import { randomUUID } from "crypto"
+ import fs from "fs/promises"
+-import os from "os"
+ import path from "path"
+ import { define } from "@opencode/plugin/effect/plugin"
+ import { Effect } from "effect"
+@@ -10,6 +9,7 @@ import { ChildProcess } from "effect/process"
+ import { FileDiff } from "@opencode/schema/file-diff"
+ import { Base, BranchList, FileStatus, Info, Mode } from "@opencode/schema/vcs"
+ import { AppProcess } from "@opencode/util/process"
++import { tmpdir } from "@opencode/util/tmp"
+ import { Location } from "../../location.js"
+ import type { Adapter, BranchOptions, DiffOptions, Untracked } from "../../vcs.js"
+ import { DiffError } from "../../vcs.js"
+@@ -554,7 +554,7 @@ const untrackedBatch = Effect.fnUntraced(function* (
+ 
+   return yield* Effect.acquireUseRelease(
+     Effect.promise(async () => {
+-      const base = path.join(os.tmpdir(), `opencode-untracked-${randomUUID()}`)
++      const base = path.join(tmpdir(), `opencode-untracked-${randomUUID()}`)
+       await fs.writeFile(`${base}.list`, eligible.map((file) => `${file}\0`).join(""))
+       return base
+     }),
+diff --git a/packages/tui/src/component/devtools-bar.tsx b/packages/tui/src/component/devtools-bar.tsx
+index a80163e..07b4992 100644
+--- a/packages/tui/src/component/devtools-bar.tsx
++++ b/packages/tui/src/component/devtools-bar.tsx
+@@ -1,9 +1,9 @@
+ import { CliRenderEvents, TextAttributes, type Renderable } from "@opentui/core"
+ import { TimeToFirstDraw, useRenderer, useTerminalDimensions } from "@opentui/solid"
+ import { open } from "node:fs/promises"
+-import { tmpdir } from "node:os"
+ import path from "node:path"
+ import { monitorEventLoopDelay } from "node:perf_hooks"
++import { tmpdir } from "@opencode/util/tmp"
+ import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show, type ParentProps } from "solid-js"
+ import { useClient } from "../context/client"
+ import { useConfig } from "../config"
+diff --git a/packages/tui/src/editor.ts b/packages/tui/src/editor.ts
+index 3ecff16..a89d937 100644
+--- a/packages/tui/src/editor.ts
++++ b/packages/tui/src/editor.ts
+@@ -5,6 +5,7 @@ import os from "node:os"
+ import path from "node:path"
+ import { spawn } from "node:child_process"
+ import type { Stream } from "node:stream"
++import { tmpdir } from "@opencode/util/tmp"
+ import { resolveZedDbPath, resolveZedSelection } from "./editor-zed"
+ 
+ export { normalizePromptContent } from "./prompt/content"
+@@ -14,7 +15,7 @@ type EditorStdio = "inherit" | "pipe" | "ignore" | number | Stream
+ export async function openEditor(input: { value: string; renderer: CliRenderer; cwd?: string; stdin?: EditorStdio }) {
+   const editor = process.env.VISUAL || process.env.EDITOR
+   if (!editor) throw new Error("Set $VISUAL or $EDITOR to open an external editor")
+-  const file = path.join(os.tmpdir(), `${Date.now()}.md`)
++  const file = path.join(tmpdir(), `${Date.now()}.md`)
+   await writeFile(file, input.value)
+   await input.renderer.suspend()
+   try {
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index b295aa5..44ec863 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -13,7 +13,8 @@ import {
+   type Accessor,
+ } from "solid-js"
+ import path from "node:path"
+-import { EOL, tmpdir } from "node:os"
++import { EOL } from "node:os"
++import { tmpdir } from "@opencode/util/tmp"
+ import { mkdir, writeFile } from "node:fs/promises"
+ import { useRoute, useRouteData } from "../../context/route"
+ import { createStore } from "solid-js/store"
+diff --git a/packages/util/src/tmp.ts b/packages/util/src/tmp.ts
+new file mode 100644
+index 0000000..e0f90eb
+--- /dev/null
++++ b/packages/util/src/tmp.ts
+@@ -0,0 +1,31 @@
++import { statSync } from "node:fs"
++import os from "node:os"
++import path from "node:path"
++
++/**
++ * A writable directory for scratch files.
++ *
++ * On Android `os.tmpdir()` resolves to `/data/local/tmp`, which the app
++ * sandbox cannot write, and the failure only shows up when a feature happens
++ * to need a temp file (external editor, git untracked batching, debug dumps).
++ * Termux keeps a writable temp next to its prefix, so prefer TMPDIR/TEMP/TMP
++ * and then `$PREFIX/tmp` there before falling back to the platform default.
++ */
++export function tmpdir(): string {
++  if (process.platform !== "android") return os.tmpdir()
++  const candidates = [
++    process.env.TMPDIR,
++    process.env.TEMP,
++    process.env.TMP,
++    process.env.PREFIX ? path.join(process.env.PREFIX, "tmp") : undefined,
++  ]
++  for (const candidate of candidates) {
++    if (!candidate) continue
++    try {
++      if (statSync(candidate).isDirectory()) return candidate
++    } catch {
++      continue
++    }
++  }
++  return os.tmpdir()
++}

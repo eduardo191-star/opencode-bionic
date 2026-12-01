@@ -1,0 +1,123 @@
+Read system-wide files from the Termux prefix, not Android's /etc.
+
+Symptoms: system-wide opencode config placed in $PREFIX/etc/opencode is never
+loaded, git repository fingerprints ignore $PREFIX/etc/gitconfig, and shell
+detection reads /etc/shells (absent) and /etc/passwd (Android's copy is
+zero bytes). Android's /etc is the read-only system image; Termux keeps every
+package file under $PREFIX.
+
+Fixes:
+  - config/discovery.ts: android system config dir = $PREFIX/etc/opencode
+  - git.ts: android system git config = $PREFIX/etc/gitconfig, unless
+    GIT_CONFIG_SYSTEM overrides it
+  - shell/select.ts: read $PREFIX/etc/shells, list $PREFIX/bin/{bash,sh}
+  - shell/parse.ts: read $PREFIX/etc/passwd for ~user expansion
+
+Linux, macOS and Windows behaviour is unchanged.
+
+Applies after 0012, to upstream v2.4.2.
+---
+diff --git a/packages/core/src/config/discovery.ts b/packages/core/src/config/discovery.ts
+index 2c96008..01e65f0 100644
+--- a/packages/core/src/config/discovery.ts
++++ b/packages/core/src/config/discovery.ts
+@@ -29,6 +29,10 @@ export interface Sources {
+ export function systemDirectory(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env) {
+   if (platform === "darwin") return AbsolutePath.make("/Library/Application Support/opencode")
+   if (platform === "win32") return AbsolutePath.make(path.join(env.ProgramData || "C:\\ProgramData", "opencode"))
++  // Termux cannot write Android's read-only /etc. Its packages live under a
++  // prefix, so system-wide config belongs in $PREFIX/etc/opencode.
++  if (platform === "android")
++    return AbsolutePath.make(path.join(env.PREFIX || "/data/data/com.termux/files/usr", "etc", "opencode"))
+   return AbsolutePath.make("/etc/opencode")
+ }
+ 
+diff --git a/packages/core/src/git.ts b/packages/core/src/git.ts
+index 1c38741..d483df3 100644
+--- a/packages/core/src/git.ts
++++ b/packages/core/src/git.ts
+@@ -259,6 +259,13 @@ const layer = Layer.effect(
+ 
+       const home = process.env.HOME || os.homedir()
+       const nosystem = ["1", "true", "yes", "on"].includes((process.env.GIT_CONFIG_NOSYSTEM ?? "").toLowerCase())
++      // Termux's git reads its system config from $PREFIX/etc/gitconfig;
++      // Android's /etc is the read-only system image.
++      const systemConfig =
++        process.env.GIT_CONFIG_SYSTEM ||
++        (process.platform === "android"
++          ? path.join(process.env.PREFIX || "/data/data/com.termux/files/usr", "etc", "gitconfig")
++          : "/etc/gitconfig")
+       const files = [
+         path.join(gitDir, "HEAD"),
+         path.join(commonDir, "config"),
+@@ -270,7 +277,7 @@ const layer = Layer.effect(
+         ...(ref ? [path.join(commonDir, ref), path.join(gitDir, ref)] : []),
+         process.env.GIT_CONFIG_GLOBAL || path.join(home, ".gitconfig"),
+         path.join(process.env.XDG_CONFIG_HOME || path.join(home, ".config"), "git", "config"),
+-        ...(nosystem ? [] : [process.env.GIT_CONFIG_SYSTEM || "/etc/gitconfig"]),
++        ...(nosystem ? [] : [systemConfig]),
+       ]
+       const stamps = yield* Effect.forEach([dotGit, ...files], stamp, { concurrency: "unbounded" })
+       return [gitDir, commonDir, head, ...files, ...stamps].join("\0")
+diff --git a/packages/core/src/shell/parse.ts b/packages/core/src/shell/parse.ts
+index 0fd13fb..7dbaeff 100644
+--- a/packages/core/src/shell/parse.ts
++++ b/packages/core/src/shell/parse.ts
+@@ -602,7 +602,13 @@ let cachedPasswdHomes: ReadonlyMap<string, string> | undefined
+ 
+ function passwdHomes() {
+   if (cachedPasswdHomes) return cachedPasswdHomes
+-  const content = Result.try(() => fs.readFileSync("/etc/passwd", "utf8"))
++  // Termux has no /etc/passwd (Android's copy is empty); its own prefix is the
++  // place a passwd file, if any, lives.
++  const file =
++    process.platform === "android"
++      ? path.join(process.env.PREFIX || "/data/data/com.termux/files/usr", "etc", "passwd")
++      : "/etc/passwd"
++  const content = Result.try(() => fs.readFileSync(file, "utf8"))
+   const entries = Result.isSuccess(content)
+     ? content.success.split("\n").flatMap((line): Array<[string, string]> => {
+         if (!line || line.startsWith("#")) return []
+diff --git a/packages/core/src/shell/select.ts b/packages/core/src/shell/select.ts
+index ff48b0f..53132a9 100644
+--- a/packages/core/src/shell/select.ts
++++ b/packages/core/src/shell/select.ts
+@@ -115,11 +115,22 @@ function win(options?: Options, bin?: string) {
+ }
+ 
+ async function unix() {
+-  const text = await readFile("/etc/shells", "utf8").catch(() => "")
+-  if (text) return Array.from(new Set(text.split("\n").filter((line) => line.trim() && !line.startsWith("#"))))
++  // Termux installs shells under $PREFIX/bin and records them in
++  // $PREFIX/etc/shells; /etc/shells does not exist on Android.
++  const files = process.platform === "android" ? [path.join(termuxPrefix(), "etc", "shells")] : ["/etc/shells"]
++  for (const file of files) {
++    const text = await readFile(file, "utf8").catch(() => "")
++    if (text) return Array.from(new Set(text.split("\n").filter((line) => line.trim() && !line.startsWith("#"))))
++  }
++  if (process.platform === "android")
++    return [path.join(termuxPrefix(), "bin", "bash"), path.join(termuxPrefix(), "bin", "sh")]
+   return ["/bin/bash", "/bin/zsh", "/bin/sh"]
+ }
+ 
++function termuxPrefix() {
++  return process.env.PREFIX || "/data/data/com.termux/files/usr"
++}
++
+ function select(file: string | undefined, options?: Options, opts?: { compatible?: boolean }, bin?: string) {
+   if (file && (!opts?.compatible || compatible(file))) {
+     const shell = executable(file, options, bin)
+@@ -142,6 +153,13 @@ function fallback(bin?: string) {
+   if (process.platform === "darwin") return "/bin/zsh"
+   const bash = findExecutable("bash", bin)
+   if (bash) return bash
++  // Android's /bin/sh is toybox, not the Termux dash/bash. Prefer the prefix
++  // even when PATH was started minimal (Termux:Widget, desktop shortcuts).
++  if (process.platform === "android") {
++    for (const file of [path.join(termuxPrefix(), "bin", "bash"), path.join(termuxPrefix(), "bin", "sh")]) {
++      if (stat(file)?.isFile()) return file
++    }
++  }
+   return "/bin/sh"
+ }
+ 

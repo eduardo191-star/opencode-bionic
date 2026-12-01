@@ -1,0 +1,28 @@
+Refuse `opencode upgrade` on Termux and point at the package manager.
+
+Patch 0011 stopped the background check and taught /update about Termux, but an
+explicit `opencode upgrade` still ran: without a detection method it asked for
+`--method`, and with `--method npm|curl` it would overwrite the Bionic .deb
+binary with an upstream glibc release (losing the bundled PTY daemon and ICU
+78). Fail early with the command that actually updates this package.
+
+Applies after 0014, to upstream v2.4.2.
+---
+diff --git a/packages/cli/src/commands/handlers/upgrade.ts b/packages/cli/src/commands/handlers/upgrade.ts
+index b29b593..7b054f6 100644
+--- a/packages/cli/src/commands/handlers/upgrade.ts
++++ b/packages/cli/src/commands/handlers/upgrade.ts
+@@ -12,6 +12,13 @@ export default Runtime.handler(
+   Effect.fn("cli.upgrade")(
+     function* (input) {
+       intro("Upgrade")
++      // Termux owns this binary through its .deb. Even an explicit
++      // `--method npm|curl` would replace the Bionic build (and its bundled
++      // PTY daemon / ICU 78) with an upstream glibc release.
++      if (process.platform === "android")
++        return yield* Effect.fail(
++          new Error("This build is managed by the Termux package. Run `pkg upgrade opencode` to update it."),
++        )
+       const updater = yield* Updater.Service
+       const method = Option.getOrUndefined(input.method) ?? (yield* updater.method())
+       if (!method)

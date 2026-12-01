@@ -1,0 +1,61 @@
+Make ripgrep resolvable on Termux instead of throwing "unsupported platform".
+
+Symptoms on a fresh Termux install: glob/grep fail, and so does every subagent
+that tries to explore a repo, with
+
+  unsupported platform for ripgrep: arm64-android
+
+Root cause: `RipgrepBinary.PLATFORM` maps arm64/x64 for darwin, linux and
+win32 only. On Android the lookup is `${process.arch}-${process.platform}` =
+`arm64-android`, which has no entry, so the code falls through to the
+"unsupported platform" throw. If a system `rg` happens to be on PATH it works,
+but:
+
+  - the .deb declares no dependency, so a clean `pkg install opencode` has no
+    rg at all (Termux ships it as `ripgrep`, a Bionic aarch64 build);
+  - BurntSushi publishes no android asset, and the glibc/musl tarballs cannot
+    load on Bionic anyway, so the download path must never run there;
+  - Termux:Widget and detached `serve --service` children can start with a
+    PATH that lacks $PREFIX/bin, which made tools fail even when the package
+    was installed.
+
+Fix: on Android resolve the Termux package explicitly (`$PREFIX/bin/rg`, after
+the normal PATH lookup), never download, and if it is really missing fail with
+the command that fixes it: `pkg install ripgrep`. The .deb now Depends on the
+Termux `ripgrep` package (termux/ci/package-deb.sh), and the launcher prepends
+$PREFIX/bin to PATH so the server and its subagents inherit it.
+
+Applies after 0011, to packages/core/src/ripgrep/binary.ts (v2.4.2).
+---
+diff --git a/packages/core/src/ripgrep/binary.ts b/packages/core/src/ripgrep/binary.ts
+index 7d5ebd5..c2ad868 100644
+--- a/packages/core/src/ripgrep/binary.ts
++++ b/packages/core/src/ripgrep/binary.ts
+@@ -118,9 +118,26 @@ export namespace RipgrepBinary {
+       return Service.of({
+         filepath: yield* Effect.cached(
+           Effect.gen(function* () {
+-            const system = yield* Effect.sync(() => findExecutable(process.platform === "win32" ? "rg.exe" : "rg"))
++            const name = process.platform === "win32" ? "rg.exe" : "rg"
++            const system = yield* Effect.sync(() => findExecutable(name))
+             if (system && (yield* fs.isFile(system).pipe(Effect.orDie))) return system
+ 
++            // Termux serves ripgrep from its own aarch64/Bionic package; there
++            // is no BurntSushi android asset, and the glibc/musl tarballs below
++            // cannot load on Bionic. $PREFIX/bin is also not guaranteed to be
++            // on PATH (Termux:Widget, desktop shortcuts and detached
++            // `serve --service` children start with a minimal environment), so
++            // look there explicitly and fail with the command that fixes it.
++            if (process.platform === "android") {
++              const packaged = path.join(process.env.PREFIX ?? "/data/data/com.termux/files/usr", "bin", name)
++              if (yield* fs.isFile(packaged).pipe(Effect.orDie)) return packaged
++              return yield* Effect.fail(
++                new Error(
++                  "ripgrep is required for search on Termux and was not found. Install it with: pkg install ripgrep",
++                ),
++              )
++            }
++
+             const target = path.join(global.bin, `rg${process.platform === "win32" ? ".exe" : ""}`)
+             if (yield* fs.isFile(target).pipe(Effect.orDie)) return target
+ 

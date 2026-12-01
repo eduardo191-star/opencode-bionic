@@ -25,6 +25,37 @@ set -euo pipefail
 PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
 OC_HOME="$PREFIX/lib/opencode"
 
+# --- 0. PATH ----------------------------------------------------------------
+# Termux:Widget and some Android launchers start the TUI with a minimal PATH
+# that lacks $PREFIX/bin. opencode still runs (it is exec'd by absolute path),
+# but its tools cannot find rg, git or bash, so glob/grep and every subagent
+# that explores a repo fail with "unsupported platform for ripgrep" or a
+# missing-command error. Make the packages we depend on reachable for the
+# server and for the children it spawns.
+case ":${PATH:-}:" in
+  *:"$PREFIX/bin":*) ;;
+  *) export PATH="$PREFIX/bin${PATH:+:$PATH}" ;;
+esac
+
+# Export the prefix itself: opencode reads $PREFIX for system config
+# ($PREFIX/etc/opencode), git's system config and its temp fallback. A
+# minimal launcher environment (Termux:Widget, desktop shortcuts, detached
+# services) does not necessarily define it, and `export` keeps server and
+# subagent children consistent with this process.
+export PREFIX
+
+# The shell tool and every spawned terminal resolve $SHELL first. Android's
+# /bin/sh is toybox and lacks the bash features the model is told to use, so
+# fall back to the Termux prefix when the inherited value is missing or dead.
+if [ -z "${SHELL:-}" ] || [ ! -x "${SHELL:-}" ]; then
+  for candidate in "$PREFIX/bin/bash" "$PREFIX/bin/sh"; do
+    if [ -x "$candidate" ]; then
+      export SHELL="$candidate"
+      break
+    fi
+  done
+fi
+
 # --- 2. TMPDIR --------------------------------------------------------------
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ] || [ ! -w "$TMPDIR" ]; then
   export TMPDIR="$PREFIX/tmp"
